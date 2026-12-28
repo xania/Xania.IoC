@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Xania.IoC/Xania.IoC.csproj" />
+    <Project Path="src/Xania.IoC.AspNetCore/Xania.IoC.AspNetCore.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Xania.IoC.RuntimeTests/Xania.IoC.RuntimeTests.csproj" />
+    <Project Path="tests/Xania.IoC.CompilationTests/Xania.IoC.CompilationTests.csproj" />
+  </Folder>
+</Solution>
