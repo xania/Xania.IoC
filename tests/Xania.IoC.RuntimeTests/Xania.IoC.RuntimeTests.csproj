@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../../src/Xania.IoC.AspNetCore/Xania.IoC.AspNetCore.csproj" />
+  </ItemGroup>
+</Project>
