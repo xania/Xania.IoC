@@ -1,0 +1,157 @@
+using System;
+using System.IO;
+using System.Linq;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Xunit;
+
+namespace Xania.IoC.CompilationTests;
+
+public class CompositionTests
+{
+    [Theory]
+    [InlineData("Singleton", "Singleton", true)]
+    [InlineData("Singleton", "Scoped", false)]
+    [InlineData("Singleton", "Transient", false)]
+    [InlineData("Scoped", "Singleton", true)]
+    [InlineData("Scoped", "Scoped", true)]
+    [InlineData("Scoped", "Transient", false)]
+    [InlineData("Transient", "Singleton", true)]
+    [InlineData("Transient", "Scoped", true)]
+    [InlineData("Transient", "Transient", true)]
+    public void ResolverAndGenericFactoryEnforceTheSameLifetimes(string consumer, string dependency, bool allowed)
+    {
+        var resolverErrors = Compile($$"""
+            class Consumer
+            {
+                string Read(IResolver<{{consumer}}> resolver, ServiceKey<string, {{dependency}}> key) =>
+                    resolver.Resolve(key);
+            }
+            """);
+
+        var factoryErrors = Compile($$"""
+            class Store<T> { }
+            class Repository<T>(Store<T> store) { }
+
+            static class Template<T>
+            {
+                static readonly ServiceKey<Store<T>, {{dependency}}> Store = new();
+                static readonly ServiceKey<Repository<T>, {{consumer}}> Repository = new();
+
+                public static ServiceFactory<Repository<T>, {{consumer}}> Declare() =>
+                    Repository.Bind(Store, store => new Repository<T>(store));
+            }
+            """);
+
+        if (allowed)
+        {
+            Assert.Empty(resolverErrors);
+            Assert.Empty(factoryErrors);
+        }
+        else
+        {
+            Assert.Equal("CS0311", Assert.Single(resolverErrors).Id);
+            Assert.Equal("CS0311", Assert.Single(factoryErrors).Id);
+        }
+    }
+
+    [Theory]
+    [InlineData("Singleton")]
+    [InlineData("Scoped")]
+    [InlineData("Transient")]
+    public void ActivationHasNoUntypedResolutionOrLifetimeCreation(string lifetime)
+    {
+        var errors = Compile($$"""
+            class Consumer
+            {
+                void Activate(IResolver<{{lifetime}}> resolver)
+                {
+                    resolver.Resolve(typeof(string));
+                    resolver.GetService(typeof(string));
+                    resolver.CreateApplication();
+                    resolver.CreateScope();
+                }
+            }
+            """);
+
+        Assert.Equal(["CS0411", "CS1061", "CS1061", "CS1061"], errors.Select(e => e.Id));
+    }
+
+    [Theory]
+    [InlineData("Singleton", "Scoped")]
+    [InlineData("Transient", "Singleton")]
+    public void SingletonRejectsAShorterLifetimeInEitherPosition(string first, string second)
+    {
+        var errors = Compile($$"""
+            class Consumer
+            {
+                void Declare(ServiceKey<string, Singleton> key,
+                    ServiceKey<int, {{first}}> first, ServiceKey<int, {{second}}> second) =>
+                    key.Bind(first, second, (x, y) => (x + y).ToString());
+            }
+            """);
+
+        Assert.Equal("CS0311", Assert.Single(errors).Id);
+    }
+
+    [Fact]
+    public void FactoryCannotRequestAnExtraActivationParameter()
+    {
+        var errors = Compile("""
+            class Consumer
+            {
+                void Declare(ServiceKey<string, Singleton> key, ServiceKey<int, Singleton> number)
+                {
+                    key.Bind(resolver => "value");
+                    key.Bind(number, (value, resolver) => value.ToString());
+                    _ = new ServiceFactory<string, Singleton>(key, resolver => "value");
+                }
+            }
+            """);
+
+        Assert.Equal(["CS1593", "CS1593", "CS1729"], errors.Select(e => e.Id));
+    }
+
+    [Fact]
+    public void KeyCannotBeRelabeledWithADifferentLifetime()
+    {
+        var errors = Compile("""
+            class Consumer
+            {
+                ServiceKey<string, Singleton> Promote(ServiceKey<string, Scoped> key) => key;
+                ServiceKey<string, Scoped> Demote(ServiceKey<string, Singleton> key) => key;
+            }
+            """);
+
+        Assert.Equal(["CS0029", "CS0029"], errors.Select(e => e.Id));
+    }
+
+    [Fact]
+    public void HostCanCreateLifetimes()
+    {
+        Assert.Empty(Compile("""
+            class Consumer
+            {
+                void Run(ILifetimeHost host)
+                {
+                    using var application = host.CreateApplication();
+                    using var scope = application.CreateScope();
+                }
+            }
+            """));
+    }
+
+    private static readonly string Runtime = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
+    private static readonly CSharpCompilation Consumer = CSharpCompilation.Create("Consumer",
+        references: [
+            MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
+            MetadataReference.CreateFromFile(Path.Combine(Runtime, "System.Runtime.dll")),
+            MetadataReference.CreateFromFile(Path.Combine(Runtime, "netstandard.dll")),
+            MetadataReference.CreateFromFile(Path.Combine(AppContext.BaseDirectory, "Xania.IoC.dll"))
+        ],
+        options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+    private static Diagnostic[] Compile(string source) =>
+        Consumer.AddSyntaxTrees(CSharpSyntaxTree.ParseText("using Xania.IoC;\n" + source))
+            .GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
+}
