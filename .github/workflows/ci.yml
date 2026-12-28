@@ -1,0 +1,23 @@
+name: CI
+on:
+  push:
+    branches: ["*"]
+  pull_request:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.x'
+      - name: Restore submodule
+        run: git submodule update --init --recursive
+      - name: Build solution
+        run: dotnet build Xania.IoC.slnx -c Release --no-restore
+      - name: Run tests
+        run: dotnet test Xania.IoC.slnx -c Release --no-build
