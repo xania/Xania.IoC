@@ -141,6 +141,20 @@ public class CompositionTests
             """));
     }
 
+    [Fact]
+    public void ErasedMetadataDoesNotPermitResolution()
+    {
+        var errors = Compile("""
+            class Consumer
+            {
+                string Resolve(IResolver<Singleton> resolver, ServiceKey metadata) =>
+                    resolver.Resolve(metadata);
+            }
+            """);
+
+        Assert.Equal("CS0411", Assert.Single(errors).Id);
+    }
+
     private static readonly string Runtime = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
     private static readonly CSharpCompilation Consumer = CSharpCompilation.Create("Consumer",
         references: [

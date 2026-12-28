@@ -29,6 +29,10 @@ Changing the store to `Transient` would fail compilation. A singleton can
 depend only on singletons, a scoped service on scoped services and singletons,
 and a transient on all three. The same rules apply to `IResolver<TLifetime>`.
 Host code creates lifetimes through `ILifetimeHost` and `IApplicationLifetime`.
+Each factory exposes a read-only list of its declared dependency keys, in
+argument order. The erased key metadata identifies the service type,
+lifetime type and original key identity without executing any factory.
+It does not grant an untyped resolver or change the lifetime checks.
 Factory delegates receive only the declared values. Anything captured from
 outside a factory is beyond these checks.
 

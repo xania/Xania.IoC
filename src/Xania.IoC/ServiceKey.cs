@@ -2,9 +2,24 @@ using System;
 
 namespace Xania.IoC
 {
-    /// <summary>Identifies one service by reference, even among services of the same type and lifetime.</summary>
-    public sealed class ServiceKey<T, TLifetime> where TLifetime : Transient
+    /// <summary>Read-only metadata for a service key, not a resolution capability.</summary>
+    public abstract class ServiceKey
     {
+        internal ServiceKey(Type serviceType, Type lifetimeType)
+        {
+            ServiceType = serviceType;
+            LifetimeType = lifetimeType;
+        }
+
+        public Type ServiceType { get; }
+        public Type LifetimeType { get; }
+    }
+
+    /// <summary>Identifies one service by reference, even among services of the same type and lifetime.</summary>
+    public sealed class ServiceKey<T, TLifetime> : ServiceKey where TLifetime : Transient
+    {
+        public ServiceKey() : base(typeof(T), typeof(TLifetime)) { }
+
         public ServiceFactory<T, TLifetime> Bind(Func<T> factory)
         {
             if (factory == null) throw new ArgumentNullException(nameof(factory));
@@ -19,7 +34,7 @@ namespace Xania.IoC
             if (dependency == null) throw new ArgumentNullException(nameof(dependency));
             if (factory == null) throw new ArgumentNullException(nameof(factory));
 
-            return new ServiceFactory<T, TLifetime>(this, resolver => factory(resolver.Resolve(dependency)));
+            return new ServiceFactory<T, TLifetime>(this, resolver => factory(resolver.Resolve(dependency)), dependency);
         }
 
         public ServiceFactory<T, TLifetime> Bind<TFirst, TFirstLifetime, TSecond, TSecondLifetime>(
@@ -33,7 +48,7 @@ namespace Xania.IoC
             if (factory == null) throw new ArgumentNullException(nameof(factory));
 
             return new ServiceFactory<T, TLifetime>(this,
-                resolver => factory(resolver.Resolve(first), resolver.Resolve(second)));
+                resolver => factory(resolver.Resolve(first), resolver.Resolve(second)), first, second);
         }
     }
 }
