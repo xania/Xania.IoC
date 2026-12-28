@@ -1,65 +1,49 @@
-# Package Usage
+# Using the local packages
 
-The **Xania.IoC** library provides a lightweight dependency injection container that supports module registration, lifetime scopes, and compile-time restrictions. Below is a quick start guide.
+From the repository root with the .NET 10 SDK and PowerShell, run
 
-## Installing the Package
+```powershell
+git submodule update --init --recursive
+./verify.ps1
+```
 
-From a clean checkout you can reference the locally produced NuGet package:
+The script checks the ObjectMapper pin, builds the solution in Release and runs
+the runtime and compilation tests. It then packs both libraries as
+`0.0.0-local` and copies the consumer projects into a temporary directory
+outside the solution's test configuration. Each restore starts with an empty
+package directory. The [NuGet configuration](../tests/PackageConsumption/NuGet.Config)
+maps `Xania.IoC*` to the local feed and uses NuGet.org for other dependencies.
+The script removes the temporary feed, consumers and caches when it finishes.
 
-`powershell
-# Build the library and pack the packages
-# (Assumes you are in the repository root)
-dotnet pack src/Xania.IoC/Xania.IoC.csproj -c Release -o ./nupkg
+## Core
 
-# Add the local feed
-nuget add ./nupkg/Xania.IoC.*.nupkg -Source "LocalPackages"
-`
+The [core consumer](../tests/PackageConsumption/Core/Core.csproj) uses this
+reference in an SDK project's `ItemGroup` with the verification feed available.
 
-Alternatively, add a project reference directly in your consumer project.
+```xml
+<PackageReference Include="Xania.IoC" Version="[0.0.0-local]" />
+```
 
-## Registering Modules
+Verification builds the consumer for both `netstandard2.0` and `net10.0` and
+checks that NuGet selected the matching DLL for each target. Only the .NET 10
+build runs as an executable. It loads the core assembly and prints its identity.
 
-`csharp
-using Xania.IoC;
+## ASP.NET Core
 
-var services = new ServiceCollection();
-services.RegisterModule<MyModule>();
-`
+The [.NET 10 integration consumer](../tests/PackageConsumption/AspNetCore/AspNetCore.csproj)
+uses just one package reference.
 
-MyModule must implement IModule and optionally IHostedService if you want background services.
+```xml
+<PackageReference Include="Xania.IoC.AspNetCore" Version="[0.0.0-local]" />
+```
 
-## Lifetime Scopes
+The [program](../tests/PackageConsumption/AspNetCore/Program.cs) uses
+`WebApplication` and loads both Xania assemblies. This checks that the ASP.NET
+Core framework reference and the dependency on the core package reach the
+application without adding direct references to either.
 
-The container supports *Transient*, *Singleton*, and *Scoped* lifetimes:
+## Feature examples
 
-`csharp
-services.RegisterSingleton<IBar, BarImpl>();
-services.RegisterTransient<IBaz, BazImpl>();
-services.RegisterScoped<IQux, QuxImpl>();
-`
-
-When building the container, you can then resolve services as needed:
-
-`csharp
-var provider = services.BuildServiceProvider();
-var bar = provider.GetRequiredService<IBar>();
-`
-
-## Compile-time Restrictions
-
-The library enforces compile-time safety by generating diagnostics when you attempt to resolve an unregistered service or request an incompatible lifetime. These diagnostics are surfaced during the build of your consumer project. Example:
-
-`csharp
-// This will trigger a compile-time error if IUnregisteredService is not registered.
-var unreg = provider.GetRequiredService<IUnregisteredService>();
-`
-
-This helps catch configuration errors early.
-
-## Example Consumer
-
-For a complete example, see the samples/Consumer folder (add if you wish). It demonstrates a console app that registers services, resolves them, and runs.
-
----
-
-For more details, refer to the API reference in the src/Xania.IoC project.
+Registration, modules, lifetime management and compile-time restrictions are
+not implemented in this revision. Examples and behavioral tests belong with
+the changes that introduce those features.

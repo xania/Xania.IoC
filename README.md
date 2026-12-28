@@ -10,10 +10,14 @@ integration targets `net10.0`.
 
 ObjectMapper is pinned at `external/ObjectMapper` and is outside the solution.
 Neither building nor running the .NET tests requires it. To verify the pin
-and run the Release build and tests, use PowerShell after a recursive clone
+and run the Release build, tests and package checks, use PowerShell after a recursive clone
 or initialize the submodule in an existing checkout.
 
 ```powershell
 git submodule update --init --recursive
 ./verify.ps1
 ```
+
+Verification packs both libraries into a temporary feed and runs fresh
+[package consumers](docs/usage.md) with separate NuGet caches. Nothing is
+published. NuGet.org supplies external dependencies.
