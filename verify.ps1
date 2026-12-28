@@ -6,7 +6,9 @@ try {
         throw 'ObjectMapper must be checked out at the pinned revision. Run git submodule update --init --recursive.'
     }
 
-    dotnet build Xania.IoC.slnx -c Release
+    dotnet restore Xania.IoC.slnx -p:Configuration=Release
+    if ($LASTEXITCODE -ne 0) { throw 'Solution restore failed.' }
+    dotnet build Xania.IoC.slnx -c Release --no-restore
     if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
     dotnet test Xania.IoC.slnx -c Release --no-build
     if ($LASTEXITCODE -ne 0) { throw 'Tests failed.' }
