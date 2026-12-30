@@ -155,6 +155,23 @@ public class CompositionTests
         Assert.Equal("CS0411", Assert.Single(errors).Id);
     }
 
+    [Theory]
+    [InlineData("Singleton", "Scoped")]
+    [InlineData("Scoped", "Singleton")]
+    public void OverrideCannotChangeTheLifetime(string original, string replacement)
+    {
+        var errors = Compile($$"""
+            class Consumer
+            {
+                ServiceRegistry Replace(ServiceRegistry registry, ServiceKey<string, {{original}}> key,
+                    ServiceFactory<string, {{replacement}}> replacement) =>
+                    registry.Override(key, replacement);
+            }
+            """);
+
+        Assert.Equal("CS0411", Assert.Single(errors).Id);
+    }
+
     private static readonly string Runtime = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
     private static readonly CSharpCompilation Consumer = CSharpCompilation.Create("Consumer",
         references: [
