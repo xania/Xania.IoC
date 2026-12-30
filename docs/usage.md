@@ -26,8 +26,8 @@ reference in an SDK project's `ItemGroup` with the verification feed available.
 
 Verification builds the consumer for both `netstandard2.0` and `net10.0` and
 checks that NuGet selected the matching DLL for each target. Only the .NET 10
-build runs as an executable. It prints the assembly identity and checks the
-factory's declared keys in argument order without activating the factory.
+build runs as an executable. It loads the core assembly, prints its identity,
+and checks the factory's declared keys in argument order without activating it.
 
 ## ASP.NET Core
 

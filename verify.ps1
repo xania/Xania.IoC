@@ -34,7 +34,8 @@ try {
             dotnet build $project -c Release --no-restore
             if ($LASTEXITCODE -ne 0) { throw "Build failed for $consumer." }
 
-            # Verify compiler inputs, including the transitive core dependency and any framework fallback.
+            # Verify the actual compiler inputs,
+            # including the transitive core dependency and any framework fallback.
             $assets = Get-Content (Join-Path $directory.FullName 'obj/project.assets.json') -Raw | ConvertFrom-Json
             $frameworks = if ($consumer -eq 'Core') { 'netstandard2.0', 'net10.0' } else { 'net10.0' }
             $packages = if ($consumer -eq 'Core') { 'Xania.IoC' } else { 'Xania.IoC', 'Xania.IoC.AspNetCore' }
