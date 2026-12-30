@@ -2,6 +2,40 @@
 
 Inversion of control and dependency injection for .NET.
 
+## Typed factory declarations
+
+Each `ServiceKey<T, TLifetime>` instance identifies a different service. Keep
+the key and reuse it when declaring dependencies. `Bind` accepts zero, one or
+two dependency keys and passes their values to the factory in that order.
+
+A generic declaration can use the same keys for every use of a closed type.
+For example, given a `Repository<T>` that takes a `Store<T>` in its constructor,
+the compiler checks this dependency for every `T`.
+
+```csharp
+using Xania.IoC;
+
+static class Template<T>
+{
+    public static readonly ServiceKey<Store<T>, Singleton> Store = new();
+    public static readonly ServiceKey<Repository<T>, Scoped> Repository = new();
+
+    public static ServiceFactory<Repository<T>, Scoped> Declare() =>
+        Repository.Bind(Store, store => new Repository<T>(store));
+}
+```
+
+Changing the store to `Transient` would fail compilation. A singleton can
+depend only on singletons, a scoped service on scoped services and singletons,
+and a transient on all three. The same rules apply to `IResolver<TLifetime>`.
+Host code creates lifetimes through `ILifetimeHost` and `IApplicationLifetime`.
+Each factory exposes a read-only list of its declared dependency keys, in
+argument order. The erased key metadata identifies the service type,
+lifetime type and original key identity without executing any factory.
+It does not grant an untyped resolver or change the lifetime checks.
+Factory delegates receive only the declared values. Anything captured from
+outside a factory is beyond these checks.
+
 ## Build and test
 
 Use the .NET 10 SDK. From the repository root, run `dotnet build` and

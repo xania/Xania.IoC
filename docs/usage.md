@@ -26,7 +26,8 @@ reference in an SDK project's `ItemGroup` with the verification feed available.
 
 Verification builds the consumer for both `netstandard2.0` and `net10.0` and
 checks that NuGet selected the matching DLL for each target. Only the .NET 10
-build runs as an executable. It loads the core assembly and prints its identity.
+build runs as an executable. It loads the core assembly, prints its identity,
+and checks the factory's declared keys in argument order without activating it.
 
 ## ASP.NET Core
 
@@ -42,8 +43,13 @@ The [program](../tests/PackageConsumption/AspNetCore/Program.cs) uses
 Core framework reference and the dependency on the core package reach the
 application without adding direct references to either.
 
-## Feature examples
+## Typed factories
 
-Registration, modules, lifetime management and compile-time restrictions are
-not implemented in this revision. Examples and behavioral tests belong with
-the changes that introduce those features.
+The [core program](../tests/PackageConsumption/Core/Program.cs) binds a scoped
+message to a singleton greeting and a scoped name. All three keys identify
+strings. The factory receives the greeting and name as separate arguments.
+Changing the message lifetime to `Singleton` would fail compilation because
+the name is scoped.
+
+The [generic example](../README.md#typed-factory-declarations) shows how the
+same lifetime checks apply to every type argument.
