@@ -12,13 +12,34 @@ namespace Xania.IoC
         {
             Key = key;
             this.activate = activate;
-            Dependencies = Array.AsReadOnly((ServiceKey[])dependencies.Clone());
+            Dependencies = new DependencyKeys(dependencies);
         }
 
         public ServiceKey<T, TLifetime> Key { get; }
 
         /// <summary>Declared dependency keys in factory argument order, without activation.</summary>
         public IReadOnlyList<ServiceKey> Dependencies { get; }
+
+        // The public view exposes only read operations. Unlike
+        // ReadOnlyCollection, it does not expose ICollection.SyncRoot.
+        private sealed class DependencyKeys : IReadOnlyList<ServiceKey>
+        {
+            private readonly ServiceKey[] values;
+
+            public DependencyKeys(ServiceKey[] dependencies) =>
+                values = (ServiceKey[])dependencies.Clone();
+
+            public int Count => values.Length;
+            public ServiceKey this[int index] => values[index];
+
+            public IEnumerator<ServiceKey> GetEnumerator()
+            {
+                foreach (var value in values)
+                    yield return value;
+            }
+
+            System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+        }
 
         public T Activate(IResolver<TLifetime> resolver) => activate(resolver);
     }

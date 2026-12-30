@@ -47,17 +47,15 @@ public class ServiceKeyTests
     }
 
     [Fact]
-    public void DependenciesPreserveRepeatedKeysAndCannotBeMutatedThroughList()
+    public void DependenciesPreserveRepeatedKeysWithoutExposingMutableCollection()
     {
         var key = new ServiceKey<int, Singleton>();
         var consumer = new ServiceKey<int, Singleton>();
         var factory = consumer.Bind(key, key, (x, y) => x + y);
-        var list = Assert.IsAssignableFrom<IList<ServiceKey>>(factory.Dependencies);
-
-        Assert.True(list.IsReadOnly);
-        Assert.Throws<NotSupportedException>(() => list[0] = consumer);
-        Assert.Throws<NotSupportedException>(() => list.Add(consumer));
-        Assert.Throws<NotSupportedException>(() => list.Clear());
+        Assert.False(factory.Dependencies is IList<ServiceKey>);
+        Assert.False(factory.Dependencies is System.Collections.ICollection);
+        Assert.Equal(2, factory.Dependencies.Count);
+        Assert.Same(key, factory.Dependencies[0]);
         Assert.Collection(factory.Dependencies, first => Assert.Same(key, first), second => Assert.Same(key, second));
     }
 
