@@ -135,19 +135,24 @@ namespace Xania.IoC
         public bool TryGetFactory<T, TLifetime>(ServiceKey<T, TLifetime> key, out ServiceFactory<T, TLifetime> factory)
             where TLifetime : Transient
         {
-            if (key == null) throw new ArgumentNullException(nameof(key));
+            return FindRegistration(key, out factory) != null;
+        }
 
+        internal ServiceRegistry FindRegistration<T, TLifetime>(ServiceKey<T, TLifetime> key,
+            out ServiceFactory<T, TLifetime> factory) where TLifetime : Transient
+        {
+            if (key == null) throw new ArgumentNullException(nameof(key));
             for (var layer = this; layer != null; layer = layer.Parent)
             {
                 if (ReferenceEquals(layer.key, key))
                 {
                     factory = (ServiceFactory<T, TLifetime>)layer.factory;
-                    return true;
+                    return layer;
                 }
             }
 
             factory = null;
-            return false;
+            return null;
         }
     }
 }
