@@ -53,84 +53,101 @@ namespace Xania.IoC
 
         /// <summary>
         /// Validates effective registrations from newest to oldest without activating factories.
-        /// Each effective factory's declared dependencies are visited once, in argument order.
+        /// Each visible registration is visited once, in argument order. Singleton dependencies use their defining layer.
         /// </summary>
         /// <returns>Dependency diagnostics, or an empty list for a valid registry.</returns>
         public IReadOnlyList<DependencyDiagnostic> Validate()
         {
-            var registrations = CollectRegistrationChains();
+            var (registrations, positions) = CollectRegistrationChains();
             var diagnostics = new List<DependencyDiagnostic>();
-            var completed = new HashSet<ServiceKey>();
+            var completed = new HashSet<ServiceRegistry>();
             for (var layer = this; layer.key != null; layer = layer.Parent)
-                diagnostics.AddRange(ValidateFrom(layer.key, registrations, completed));
+                diagnostics.AddRange(ValidateFrom(layer.key, registrations, positions, completed));
 
             return new DiagnosticSnapshot<DependencyDiagnostic>(diagnostics);
         }
 
-        private Dictionary<ServiceKey, List<ServiceRegistry>> CollectRegistrationChains()
+        private (Dictionary<ServiceKey, List<ServiceRegistry>> Chains, Dictionary<ServiceRegistry, int> Positions)
+            CollectRegistrationChains()
         {
             var registrations = new Dictionary<ServiceKey, List<ServiceRegistry>>();
+            var positions = new Dictionary<ServiceRegistry, int>();
             for (var layer = this; layer.key != null; layer = layer.Parent)
             {
+                positions.Add(layer, positions.Count);
                 if (!registrations.TryGetValue(layer.key, out var chain))
                 {
                     chain = new List<ServiceRegistry>();
                     registrations.Add(layer.key, chain);
                 }
-
                 chain.Add(layer);
             }
+            return (registrations, positions);
+        }
 
-            return registrations;
+        // Registration positions increase towards the root. A dependency can only
+        // see registrations at or above the layer from which it resolves.
+        private static IReadOnlyList<ServiceRegistry> VisibleChain(ServiceKey key, int visibleFrom,
+            Dictionary<ServiceKey, List<ServiceRegistry>> registrations,
+            Dictionary<ServiceRegistry, int> positions)
+        {
+            if (!registrations.TryGetValue(key, out var chain))
+                return Array.Empty<ServiceRegistry>();
+            var index = 0;
+            while (index < chain.Count && positions[chain[index]] < visibleFrom)
+                index++;
+            return index == 0 ? chain : chain.GetRange(index, chain.Count - index);
         }
 
         private static IEnumerable<DependencyDiagnostic> ValidateFrom(ServiceKey root,
             Dictionary<ServiceKey, List<ServiceRegistry>> registrations,
-            HashSet<ServiceKey> completed)
+            Dictionary<ServiceRegistry, int> positions,
+            HashSet<ServiceRegistry> completed)
         {
-            if (completed.Contains(root))
-                yield break;
-
-            var pending = new Stack<(ServiceKey Key, bool Leaving)>();
-            var active = new HashSet<ServiceKey>();
+            var pending = new Stack<(ServiceKey Key, int VisibleFrom, bool Leaving)>();
+            var active = new HashSet<ServiceRegistry>();
             var path = new List<DependencyPathEntry>();
-            pending.Push((root, false));
+            pending.Push((root, 0, false));
             while (pending.Count != 0)
             {
-                var (current, leaving) = pending.Pop();
+                var (current, visibleFrom, leaving) = pending.Pop();
                 if (leaving)
                 {
+                    var finished = path[path.Count - 1].RegistrationChain[0];
                     path.RemoveAt(path.Count - 1);
-                    active.Remove(current);
-                    completed.Add(current);
+                    active.Remove(finished);
+                    completed.Add(finished);
                     continue;
                 }
 
-                if (completed.Contains(current))
-                    continue;
-
-                if (!registrations.TryGetValue(current, out var chain))
-                {
-                    yield return new DependencyDiagnostic(DependencyDiagnosticKind.MissingDependency,
-                        path, new DependencyPathEntry(current, Array.Empty<ServiceRegistry>()));
-                    continue;
-                }
-
+                var chain = VisibleChain(current, visibleFrom, registrations, positions);
                 var entry = new DependencyPathEntry(current, chain);
-                if (!active.Add(current))
+                if (chain.Count == 0)
+                {
+                    yield return new DependencyDiagnostic(DependencyDiagnosticKind.MissingDependency, path, entry);
+                    continue;
+                }
+
+                var registration = chain[0];
+                if (completed.Contains(registration))
+                    continue;
+                if (!active.Add(registration))
                 {
                     yield return new DependencyDiagnostic(DependencyDiagnosticKind.Cycle, path, entry);
                     continue;
                 }
 
                 path.Add(entry);
-                pending.Push((current, true));
-                var declared = chain[0].dependencies;
+                pending.Push((current, visibleFrom, true));
+                // ApplicationLifetime resolves a singleton's dependencies from its
+                // defining registration, not from the newest requesting layer.
+                var dependencyVisibility = current.LifetimeType == typeof(Singleton)
+                    ? positions[registration] : visibleFrom;
+                var declared = registration.dependencies;
                 for (var index = declared.Count - 1; index >= 0; index--)
-                    pending.Push((declared[index], false));
+                    pending.Push((declared[index], dependencyVisibility, false));
             }
         }
-
         /// <summary>Looks up the nearest factory for the key without activating it.</summary>
         public bool TryGetFactory<T, TLifetime>(ServiceKey<T, TLifetime> key, out ServiceFactory<T, TLifetime> factory)
             where TLifetime : Transient
