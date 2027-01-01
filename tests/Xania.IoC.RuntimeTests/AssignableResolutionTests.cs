@@ -1,0 +1,218 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Microsoft.Extensions.DependencyInjection;
+using Xunit;
+
+namespace Xania.IoC.RuntimeTests;
+
+public class AssignableResolutionTests
+{
+    public class Base { }
+    public sealed class Derived : Base { }
+    public interface IHandler<in T> { }
+    public interface IProducer<out T> { }
+    public interface IInvariant<T> { }
+    public interface IInherited : IHandler<Base> { }
+    public class Service : IInherited, IProducer<Derived>, IInvariant<Derived>,
+        IProducer<int>, IProducer<IProducer<Derived>> { }
+
+    [Fact]
+    public void MicrosoftProviderDoesNotDiscoverVariance()
+    {
+        var service = new Service();
+        using var provider = new ServiceCollection()
+            .AddSingleton<IHandler<Base>>(service)
+            .AddSingleton<IProducer<Derived>>(service)
+            .BuildServiceProvider();
+
+        Assert.Null(provider.GetService<IHandler<Derived>>());
+        Assert.Null(provider.GetService<IProducer<Base>>());
+        Assert.Empty(provider.GetServices<IHandler<Derived>>());
+        Assert.Empty(provider.GetServices<IProducer<Base>>());
+    }
+
+    [Fact]
+    public void ConcreteRegistrationUsesClrAssignabilityAndOriginalSingleton()
+    {
+        var original = new ServiceKey<Service, Singleton>();
+        var layer = ServiceRegistry.Empty.Register(original.Bind(() => new Service()));
+        using var application = new LifetimeHost().CreateApplication();
+        var service = application.Resolve(layer, original);
+
+        Assert.Same(service, application.Resolve(layer, ServiceKey<Service, Singleton>.ByType()));
+        Assert.Same(service, application.Resolve(layer, ServiceKey<IInherited, Singleton>.ByType()));
+        Assert.Same(service, application.Resolve(layer, ServiceKey<IHandler<Derived>, Singleton>.ByType()));
+        Assert.Same(service, application.Resolve(layer, ServiceKey<IProducer<Base>, Singleton>.ByType()));
+        Assert.Same(service, application.Resolve(layer, ServiceKey<IProducer<IProducer<Base>>, Singleton>.ByType()));
+        Assert.Same(service, Assert.Single(application.Resolve(layer, ServiceKey<IProducer<Base>, Singleton>.All())));
+        Assert.Equal(ServiceResolutionKind.NotFound, layer.Inspect(ServiceKey<IInvariant<Base>, Singleton>.ByType()).Kind);
+        Assert.Equal(ServiceResolutionKind.NotFound, layer.Inspect(ServiceKey<IProducer<ValueType>, Singleton>.ByType()).Kind);
+        Assert.Equal(ServiceResolutionKind.NotFound, layer.Inspect(ServiceKey<IHandler<int>, Singleton>.ByType()).Kind);
+    }
+
+    [Fact]
+    public void ExactWinsAcrossLayersInBothVarianceDirections()
+    {
+        var handler = new ServiceKey<IHandler<Derived>, Singleton>();
+        var producer = new ServiceKey<IProducer<Base>, Singleton>();
+        var fallbackHandler = new ServiceKey<IHandler<Base>, Singleton>();
+        var fallbackProducer = new ServiceKey<IProducer<Derived>, Singleton>();
+        var exact = new Service();
+        var fallback = new Service();
+        var nearest = new Service();
+        var root = ServiceRegistry.Empty.Register(handler.Bind(() => exact)).Register(producer.Bind(() => exact));
+        var child = root.Register(fallbackHandler.Bind(() => fallback)).Register(fallbackProducer.Bind(() => fallback));
+        var newest = child.Register(new ServiceKey<IProducer<Base>, Singleton>().Bind(() => nearest));
+        using var application = new LifetimeHost().CreateApplication();
+
+        Assert.Same(exact, application.Resolve(child, ServiceKey<IHandler<Derived>, Singleton>.ByType()));
+        Assert.Same(exact, application.Resolve(child, ServiceKey<IProducer<Base>, Singleton>.ByType()));
+        Assert.Same(nearest, application.Resolve(newest, ServiceKey<IProducer<Base>, Singleton>.ByType()));
+        Assert.Same(fallback, application.Resolve(child, fallbackProducer));
+
+        var fallbackOnly = ServiceRegistry.Empty.Register(fallbackHandler.Bind(() => fallback))
+            .Register(fallbackProducer.Bind(() => fallback));
+        Assert.Same(fallback, application.Resolve(fallbackOnly, ServiceKey<IHandler<Derived>, Singleton>.ByType()));
+        Assert.Same(fallback, application.Resolve(fallbackOnly, ServiceKey<IProducer<Base>, Singleton>.ByType()));
+        var nearerFallback = fallbackOnly.Register(new ServiceKey<Service, Singleton>().Bind(() => nearest));
+        Assert.Same(nearest, application.Resolve(nearerFallback, ServiceKey<IProducer<Base>, Singleton>.ByType()));
+        var missing = ServiceKey<IInvariant<Base>, Singleton>.ByType();
+        Assert.Equal(ServiceResolutionKind.NotFound, fallbackOnly.Inspect(missing).Kind);
+        Assert.Throws<InvalidOperationException>(() => application.Resolve(fallbackOnly, missing));
+    }
+
+    [Fact]
+    public void CollectionsIncludeEffectiveRegistrationsInLayerOrder()
+    {
+        var first = new ServiceKey<Service, Singleton>();
+        var second = new ServiceKey<Service, Singleton>();
+        var third = new ServiceKey<IProducer<Base>, Scoped>();
+        var firstValue = new Service();
+        var secondValue = new Service();
+        var thirdValue = new Service();
+        var root = ServiceRegistry.Empty.Register(first.Bind(() => throw new InvalidOperationException()))
+            .Register(second.Bind(() => secondValue));
+        var child = root.Register(third.Bind(() => thirdValue)).Override(first, first.Bind(() => firstValue));
+        var lookup = ServiceKey<IProducer<Base>, Scoped>.All();
+        using var application = new LifetimeHost().CreateApplication();
+        using var scope = application.CreateScope();
+
+        var selection = child.Inspect(lookup);
+        Assert.Equal(new object[] { first, third, second }, selection.Candidates.Select(candidate => candidate.RegistrationIdentity));
+        Assert.Equal(new IProducer<Base>[] { firstValue, thirdValue, secondValue }, scope.Resolve(child, lookup));
+        Assert.Empty(scope.Resolve(ServiceRegistry.Empty, lookup));
+    }
+
+    [Fact]
+    public void CompatibleDependenciesUseOriginalScopeAndTransientOwnership()
+    {
+        var scoped = new ServiceKey<Service, Scoped>();
+        var transient = new ServiceKey<DisposableService, Transient>();
+        var consumer = new ServiceKey<Consumer, Transient>();
+        var lookup = ServiceKey<IHandler<Derived>, Transient>.All();
+        var root = ServiceRegistry.Empty.Register(scoped.Bind(() => new Service()))
+            .Register(transient.Bind(() => new DisposableService()));
+        var child = root.Register(consumer.Bind(lookup, handlers => new Consumer(handlers)));
+        using var application = new LifetimeHost().CreateApplication();
+        using var scope = application.CreateScope();
+        using var otherScope = application.CreateScope();
+        using var first = scope.ResolveOwned(child, consumer);
+        using var second = scope.ResolveOwned(child, consumer);
+
+        Assert.Empty(child.Validate());
+        Assert.Same(scope.Resolve(child, scoped), first.Value.Handlers[1]);
+        Assert.Same(first.Value.Handlers[1], scope.Resolve(child, ServiceKey<IHandler<Derived>, Scoped>.ByType()));
+        Assert.NotSame(scope.Resolve(root, scoped), first.Value.Handlers[1]);
+        Assert.NotSame(otherScope.Resolve(child, scoped), first.Value.Handlers[1]);
+        var owned = Assert.IsType<DisposableService>(first.Value.Handlers[0]);
+        Assert.NotSame(owned, second.Value.Handlers[0]);
+        first.Dispose();
+        Assert.True(owned.Disposed);
+        Assert.False(Assert.IsType<DisposableService>(second.Value.Handlers[0]).Disposed);
+    }
+
+    [Fact]
+    public void InvalidVarianceDirectionsAreNotInferredFromRuntimeValues()
+    {
+        var handler = new ServiceKey<IHandler<Derived>, Singleton>();
+        var producer = new ServiceKey<IProducer<Base>, Singleton>();
+        var value = new ServiceKey<IProducer<int>, Singleton>();
+        var service = new Service();
+        var layer = ServiceRegistry.Empty.Register(handler.Bind(() => service))
+            .Register(producer.Bind(() => service)).Register(value.Bind(() => service));
+
+        Assert.Equal(ServiceResolutionKind.NotFound, layer.Inspect(ServiceKey<IHandler<Base>, Singleton>.ByType()).Kind);
+        Assert.Equal(ServiceResolutionKind.NotFound, layer.Inspect(ServiceKey<IProducer<Derived>, Singleton>.ByType()).Kind);
+        Assert.Equal(ServiceResolutionKind.NotFound, layer.Inspect(ServiceKey<IProducer<ValueType>, Singleton>.ByType()).Kind);
+        Assert.Single(layer.Inspect(ServiceKey<IProducer<Base>, Singleton>.All()).Candidates);
+    }
+
+    public class Parent<T> : IProducer<IReadOnlyList<T>> { }
+    public sealed class Child<T> : Parent<T> where T : class { }
+    public sealed class Template<T> : IOpenGenericFactory<Child<T>, Scoped> where T : class
+    {
+        public ServiceFactory<Child<T>, Scoped> Bind(ServiceKey<Child<T>, Scoped> key) =>
+            key.Bind(() => new Child<T>());
+    }
+
+    public sealed class MultipleShapes<T> : IProducer<T>, IProducer<IReadOnlyList<T>> { }
+
+    public sealed class MultipleShapesTemplate<T> : IOpenGenericFactory<MultipleShapes<T>, Scoped>
+    {
+        public MultipleShapesTemplate() => throw new InvalidOperationException("Inspection must not bind templates.");
+
+        public ServiceFactory<MultipleShapes<T>, Scoped> Bind(ServiceKey<MultipleShapes<T>, Scoped> key) =>
+            key.Bind(() => new MultipleShapes<T>());
+    }
+
+    [Fact]
+    public void AmbiguityReportsOriginalCandidatesWithoutActivation()
+    {
+        var family = new OpenGenericKey<Scoped>(typeof(MultipleShapes<>));
+        var request = ServiceKey<IProducer<IReadOnlyList<Derived>>, Scoped>.ByType();
+        var layer = ServiceRegistry.Empty.Register(family, typeof(MultipleShapesTemplate<>));
+        var result = layer.Inspect(request);
+
+        Assert.Equal(ServiceResolutionKind.Ambiguous, result.Kind);
+        Assert.Equal(typeof(IProducer<IReadOnlyList<Derived>>), result.RequestedType);
+        Assert.Equal(2, result.Candidates.Count);
+        Assert.Contains(result.Candidates, candidate => candidate.ServiceType == typeof(MultipleShapes<Derived>));
+        Assert.Contains(result.Candidates, candidate => candidate.ServiceType == typeof(MultipleShapes<IReadOnlyList<Derived>>));
+        Assert.All(result.Candidates, candidate =>
+        {
+            Assert.Same(layer, candidate.Registration);
+            Assert.Same(family, candidate.RegistrationIdentity);
+        });
+
+        var consumer = new ServiceKey<object, Scoped>();
+        var graph = layer.Register(consumer.Bind(request, value => value));
+        var diagnostic = Assert.Single(graph.Validate());
+        Assert.Equal(DependencyDiagnosticKind.AmbiguousDependency, diagnostic.Kind);
+        Assert.Equal(ServiceResolutionKind.Ambiguous, diagnostic.Resolution.Kind);
+    }
+
+    [Fact]
+    public void OpenLookupClosesNestedInheritedShapesAndHonorsConstraints()
+    {
+        var family = new OpenGenericKey<Scoped>(typeof(Child<>));
+        var layer = ServiceRegistry.Empty.Register(family, typeof(Template<>));
+        using var application = new LifetimeHost().CreateApplication();
+        using var scope = application.CreateScope();
+        var exact = scope.Resolve(layer, ServiceKey<Child<Derived>, Scoped>.ByType());
+
+        Assert.Same(exact, scope.Resolve(layer, ServiceKey<Parent<Derived>, Scoped>.ByType()));
+        Assert.Same(exact, scope.Resolve(layer, ServiceKey<IProducer<IReadOnlyList<Derived>>, Scoped>.ByType()));
+        Assert.Same(exact, scope.Resolve(layer, family.Close<Child<Derived>>()));
+        Assert.Equal(ServiceResolutionKind.NotFound,
+            layer.Inspect(ServiceKey<IProducer<IReadOnlyList<int>>, Scoped>.ByType()).Kind);
+    }
+
+    private sealed record Consumer(IReadOnlyList<IHandler<Derived>> Handlers);
+
+    private sealed class DisposableService : Service, IDisposable
+    {
+        public bool Disposed { get; private set; }
+        public void Dispose() => Disposed = true;
+    }
+}

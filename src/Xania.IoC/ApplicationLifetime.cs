@@ -56,6 +56,12 @@ namespace Xania.IoC
             where TLifetime : Transient
         {
             if (layer == null) throw new ArgumentNullException(nameof(layer));
+            if (key?.Project != null)
+            {
+                lock (activationGate)
+                    ThrowIfDisposed();
+                return ResolveLookup(layer, key, new TransientResolver(this, null, layer, null));
+            }
 
             ServiceRegistry registration;
             ServiceFactory<T, TLifetime> factory;
@@ -105,6 +111,22 @@ namespace Xania.IoC
                 }
                 // Observe the task even when the failed attempt has no waiting callers.
                 return (T)attempt.Completion.Task.GetAwaiter().GetResult();
+            }
+        }
+
+        private static T ResolveLookup<T, TLifetime>(ServiceRegistry layer, ServiceKey<T, TLifetime> key,
+            IResolver<Transient> resolver) where TLifetime : Transient
+        {
+            var selection = layer.Inspect(key);
+            switch (selection.Kind)
+            {
+                case ServiceResolutionKind.NotFound:
+                    throw new InvalidOperationException($"No compatible registration was found for {selection.RequestedType}.");
+                case ServiceResolutionKind.Ambiguous:
+                    throw new InvalidOperationException($"Multiple compatible registrations were found for {selection.RequestedType}.");
+                default:
+                    var values = selection.Candidates.Select(candidate => candidate.Key.ResolveOriginal(resolver)).ToArray();
+                    return key.Project(values);
             }
         }
 
@@ -230,6 +252,9 @@ namespace Xania.IoC
                     return scope.Resolve(layer, (ServiceKey<T, Scoped>)(object)key);
                 }
 
+                if (key?.Project != null)
+                    return ResolveLookup(layer, key, this);
+
                 var registration = layer.FindRegistration(key);
                 if (registration == null)
                     throw new InvalidOperationException($"No transient registration was found for {key.ServiceType}.");
@@ -312,6 +337,8 @@ namespace Xania.IoC
                 ThrowIfDisposed();
                 application.ThrowIfDisposed();
                 if (layer == null) throw new ArgumentNullException(nameof(layer));
+                if (key?.Project != null)
+                    return ResolveLookup(layer, key, new TransientResolver(application, this, layer, null));
 
                 var registration = layer.FindRegistration(key);
                 if (registration == null)

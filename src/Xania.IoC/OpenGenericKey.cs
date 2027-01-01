@@ -1,9 +1,18 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
 
 namespace Xania.IoC
 {
+    internal interface IOpenGenericKey
+    {
+        Type LifetimeType { get; }
+        IEnumerable<ServiceKey> CompatibleKeys(Type request, Type template);
+    }
+
     /// <summary>Identifies a family of closed services with the same lifetime.</summary>
-    public sealed class OpenGenericKey<TLifetime> where TLifetime : Transient
+    public sealed class OpenGenericKey<TLifetime> : IOpenGenericKey where TLifetime : Transient
     {
         public OpenGenericKey(Type serviceDefinition)
         {
@@ -15,6 +24,90 @@ namespace Xania.IoC
         }
 
         public Type ServiceDefinition { get; }
+
+        Type IOpenGenericKey.LifetimeType => typeof(TLifetime);
+
+        IEnumerable<ServiceKey> IOpenGenericKey.CompatibleKeys(Type request, Type template)
+        {
+            if (!request.IsGenericType)
+                yield break;
+
+            var seen = new HashSet<Type>();
+            foreach (var arguments in InferArguments(request))
+            {
+                Type service;
+                Type declaration;
+                try
+                {
+                    service = ServiceDefinition.MakeGenericType(arguments);
+                    declaration = template.MakeGenericType(arguments);
+                }
+                catch (ArgumentException)
+                {
+                    continue;
+                }
+
+                var contract = typeof(IOpenGenericFactory<,>).MakeGenericType(service, typeof(TLifetime));
+                if (!request.IsAssignableFrom(service) || !contract.IsAssignableFrom(declaration) || !seen.Add(service))
+                    continue;
+
+                yield return (ServiceKey)Activator.CreateInstance(
+                    typeof(ServiceKey<,>).MakeGenericType(service, typeof(TLifetime)),
+                    BindingFlags.Instance | BindingFlags.NonPublic, null, new object[] { this }, null);
+            }
+        }
+
+        private IEnumerable<Type[]> InferArguments(Type request)
+        {
+            var parameters = ServiceDefinition.GetGenericArguments();
+            var requestedArguments = request.GetGenericArguments();
+            if (requestedArguments.Length == parameters.Length)
+                yield return requestedArguments;
+
+            var requestedDefinition = request.GetGenericTypeDefinition();
+            var interfaces = ServiceDefinition.GetInterfaces();
+            foreach (var shape in interfaces.Concat(BaseTypes(ServiceDefinition)))
+            {
+                if (!shape.IsGenericType || shape.GetGenericTypeDefinition() != requestedDefinition)
+                    continue;
+
+                var bindings = new Type[parameters.Length];
+                if (BindArguments(shape, request, parameters, bindings) && bindings.All(type => type != null))
+                    yield return bindings;
+            }
+        }
+
+        private static IEnumerable<Type> BaseTypes(Type type)
+        {
+            for (var parent = type.BaseType; parent != null; parent = parent.BaseType)
+                yield return parent;
+        }
+
+        private static bool BindArguments(Type shape, Type requested, Type[] parameters, Type[] bindings)
+        {
+            var parameter = Array.IndexOf(parameters, shape);
+            if (parameter >= 0)
+            {
+                if (bindings[parameter] == null)
+                    bindings[parameter] = requested;
+                return bindings[parameter] == requested;
+            }
+
+            if (shape == requested)
+                return true;
+            if (shape.IsArray && requested.IsArray && shape.GetArrayRank() == requested.GetArrayRank())
+                return BindArguments(shape.GetElementType(), requested.GetElementType(), parameters, bindings);
+            if (!shape.IsGenericType || !requested.IsGenericType ||
+                shape.GetGenericTypeDefinition() != requested.GetGenericTypeDefinition())
+                return false;
+
+            var shapes = shape.GetGenericArguments();
+            var arguments = requested.GetGenericArguments();
+            for (var index = 0; index < shapes.Length; index++)
+                if (!BindArguments(shapes[index], arguments[index], parameters, bindings))
+                    return false;
+            return true;
+        }
 
         /// <summary>Creates a typed key for one constructed service in this family.</summary>
         public ServiceKey<T, TLifetime> Close<T>()
