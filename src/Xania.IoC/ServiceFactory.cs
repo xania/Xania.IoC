@@ -3,7 +3,12 @@ using System.Collections.Generic;
 
 namespace Xania.IoC
 {
-    public sealed class ServiceFactory<T, TLifetime> where TLifetime : Transient
+    internal interface IDeclaredFactory
+    {
+        IReadOnlyList<ServiceKey> Dependencies { get; }
+    }
+
+    public sealed class ServiceFactory<T, TLifetime> : IDeclaredFactory where TLifetime : Transient
     {
         private readonly Func<IResolver<TLifetime>, T> activate;
 

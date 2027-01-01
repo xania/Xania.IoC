@@ -36,6 +36,49 @@ It does not grant an untyped resolver or change the lifetime checks.
 Factory delegates receive only the declared values. Anything captured from
 outside a factory is beyond these checks.
 
+## Open generic registrations
+
+An open key identifies a family of services with one lifetime. Implement
+`IOpenGenericFactory<TService, TLifetime>` on an open generic class with a
+public parameterless constructor. Use the regular typed `Bind` overloads
+to declare dependencies for each closure.
+
+```csharp
+using Xania.IoC;
+
+public sealed class Store<T> { }
+public sealed record Repository<T>(Store<T> Store);
+
+public sealed class StoreTemplate<T> : IOpenGenericFactory<Store<T>, Singleton>
+{
+    public ServiceFactory<Store<T>, Singleton> Bind(ServiceKey<Store<T>, Singleton> key) =>
+        key.Bind(() => new Store<T>());
+}
+
+public sealed class RepositoryTemplate<T> : IOpenGenericFactory<Repository<T>, Scoped>
+{
+    public ServiceFactory<Repository<T>, Scoped> Bind(ServiceKey<Repository<T>, Scoped> key) =>
+        key.Bind(OpenKeys.Store.Close<Store<T>>(), store => new Repository<T>(store));
+}
+
+public static class OpenKeys
+{
+    public static readonly OpenGenericKey<Singleton> Store = new(typeof(Store<>));
+    public static readonly OpenGenericKey<Scoped> Repository = new(typeof(Repository<>));
+
+    public static ServiceRegistry Register() => ServiceRegistry.Empty
+        .Register(Store, typeof(StoreTemplate<>))
+        .Register(Repository, typeof(RepositoryTemplate<>));
+}
+```
+
+Resolve `OpenKeys.Repository.Close<Repository<int>>()` through a scope.
+Closing a key again for the same service type refers to the same service.
+The registry passes the closed service's type arguments to the template
+in order. Template constraints and its factory interface are checked when
+the registry needs that closure. Registry validation inspects closures
+reachable from regular registrations through their declared dependencies.
+
 ## Build and test
 
 Use the .NET 10 SDK. From the repository root, run `dotnet build` and

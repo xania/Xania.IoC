@@ -56,6 +56,37 @@ public class CompositionTests
     }
 
     [Theory]
+    [InlineData("Singleton", "Singleton", true)]
+    [InlineData("Singleton", "Scoped", false)]
+    [InlineData("Singleton", "Transient", false)]
+    [InlineData("Scoped", "Singleton", true)]
+    [InlineData("Scoped", "Scoped", true)]
+    [InlineData("Scoped", "Transient", false)]
+    [InlineData("Transient", "Singleton", true)]
+    [InlineData("Transient", "Scoped", true)]
+    [InlineData("Transient", "Transient", true)]
+    public void OpenTemplateChecksDeclaredDependencyLifetime(string consumer, string dependency, bool allowed)
+    {
+        var errors = Compile($$"""
+            class Store<T> { }
+            class Repository<T>(Store<T> store) { }
+
+            class Template<T> : IOpenGenericFactory<Repository<T>, {{consumer}}>
+            {
+                private static readonly OpenGenericKey<{{dependency}}> Store = new(typeof(Store<>));
+
+                public ServiceFactory<Repository<T>, {{consumer}}> Bind(ServiceKey<Repository<T>, {{consumer}}> key) =>
+                    key.Bind(Store.Close<Store<T>>(), store => new Repository<T>(store));
+            }
+            """);
+
+        if (allowed)
+            Assert.Empty(errors);
+        else
+            Assert.Equal("CS0311", Assert.Single(errors).Id);
+    }
+
+    [Theory]
     [InlineData("Singleton")]
     [InlineData("Scoped")]
     [InlineData("Transient")]

@@ -13,12 +13,46 @@ namespace Xania.IoC
 
         public Type ServiceType { get; }
         public Type LifetimeType { get; }
+
+        internal abstract object Identity { get; }
+
+        internal abstract IDeclaredFactory CloseFactory(Type template);
     }
 
     /// <summary>Identifies one service by reference, even among services of the same type and lifetime.</summary>
     public sealed class ServiceKey<T, TLifetime> : ServiceKey where TLifetime : Transient
     {
-        public ServiceKey() : base(typeof(T), typeof(TLifetime)) { }
+        public ServiceKey() : base(typeof(T), typeof(TLifetime)) => Identity = this;
+
+        internal ServiceKey(OpenGenericKey<TLifetime> family) : this() => Identity = family;
+
+        internal override object Identity { get; }
+
+        internal override IDeclaredFactory CloseFactory(Type template)
+        {
+            Type closedTemplate;
+            try
+            {
+                closedTemplate = template.MakeGenericType(ServiceType.GetGenericArguments());
+            }
+            catch (ArgumentException error)
+            {
+                throw new InvalidOperationException(
+                    $"Cannot close template {template} for {ServiceType}. Check the template's generic constraints.", error);
+            }
+
+            if (!typeof(IOpenGenericFactory<T, TLifetime>).IsAssignableFrom(closedTemplate))
+                throw new InvalidOperationException(
+                    $"Cannot close template {template} for {ServiceType}. The closed template must implement " +
+                    $"{typeof(IOpenGenericFactory<T, TLifetime>)}.");
+
+            var declaration = (IOpenGenericFactory<T, TLifetime>)Activator.CreateInstance(closedTemplate);
+            var factory = declaration.Bind(this);
+            if (factory == null || !ReferenceEquals(factory.Key, this))
+                throw new InvalidOperationException(
+                    $"Template {template} must bind the supplied service key for {ServiceType}.");
+            return factory;
+        }
 
         public ServiceFactory<T, TLifetime> Bind(Func<T> factory)
         {

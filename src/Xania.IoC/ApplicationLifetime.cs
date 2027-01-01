@@ -7,8 +7,10 @@ namespace Xania.IoC
     /// <remarks>The host must serialize calls to this lifetime.</remarks>
     public sealed class ApplicationLifetime : IApplicationLifetime
     {
-        private readonly Dictionary<ServiceRegistry, object> instances = new Dictionary<ServiceRegistry, object>();
-        private readonly HashSet<ServiceRegistry> activating = new HashSet<ServiceRegistry>();
+        private readonly Dictionary<(ServiceRegistry Registration, Type ServiceType), object> instances =
+            new Dictionary<(ServiceRegistry Registration, Type ServiceType), object>();
+        private readonly HashSet<(ServiceRegistry Registration, Type ServiceType)> activating =
+            new HashSet<(ServiceRegistry Registration, Type ServiceType)>();
         private readonly List<IDisposable> disposables = new List<IDisposable>();
         private bool disposed;
 
@@ -23,27 +25,28 @@ namespace Xania.IoC
             ThrowIfDisposed();
             if (layer == null) throw new ArgumentNullException(nameof(layer));
 
-            var registration = layer.FindRegistration(key, out var factory);
+            var registration = layer.FindRegistration(key);
             if (registration == null)
                 throw new InvalidOperationException($"No singleton registration was found for {key.ServiceType}.");
 
-            if (instances.TryGetValue(registration, out var cached))
+            var identity = (registration, key.ServiceType);
+            if (instances.TryGetValue(identity, out var cached))
                 return (T)cached;
 
-            if (!activating.Add(registration))
+            if (!activating.Add(identity))
                 throw new InvalidOperationException($"A circular singleton dependency was found for {key.ServiceType}.");
 
             try
             {
-                object instance = factory.Activate(new SingletonResolver<TLifetime>(this, registration));
-                instances.Add(registration, instance);
+                object instance = registration.GetFactory(key).Activate(new SingletonResolver<TLifetime>(this, registration));
+                instances.Add(identity, instance);
                 if (instance is IDisposable disposable && !disposables.Exists(value => ReferenceEquals(value, disposable)))
                     disposables.Add(disposable);
                 return (T)instance;
             }
             finally
             {
-                activating.Remove(registration);
+                activating.Remove(identity);
             }
         }
 
@@ -105,10 +108,10 @@ namespace Xania.IoC
         private sealed class ScopeLifetime : IScopeLifetime
         {
             private readonly ApplicationLifetime application;
-            private readonly Dictionary<(ServiceRegistry Registration, ServiceRegistry Layer), object> instances =
-                new Dictionary<(ServiceRegistry Registration, ServiceRegistry Layer), object>();
-            private readonly HashSet<(ServiceRegistry Registration, ServiceRegistry Layer)> activating =
-                new HashSet<(ServiceRegistry Registration, ServiceRegistry Layer)>();
+            private readonly Dictionary<(ServiceRegistry Registration, ServiceRegistry Layer, Type ServiceType), object> instances =
+                new Dictionary<(ServiceRegistry Registration, ServiceRegistry Layer, Type ServiceType), object>();
+            private readonly HashSet<(ServiceRegistry Registration, ServiceRegistry Layer, Type ServiceType)> activating =
+                new HashSet<(ServiceRegistry Registration, ServiceRegistry Layer, Type ServiceType)>();
             private readonly List<IDisposable> disposables = new List<IDisposable>();
             private bool disposed;
 
@@ -135,11 +138,11 @@ namespace Xania.IoC
                 application.ThrowIfDisposed();
                 if (layer == null) throw new ArgumentNullException(nameof(layer));
 
-                var registration = layer.FindRegistration(key, out var factory);
+                var registration = layer.FindRegistration(key);
                 if (registration == null)
                     throw new InvalidOperationException($"No scoped registration was found for {key.ServiceType}.");
 
-                var identity = (registration, layer);
+                var identity = (registration, layer, key.ServiceType);
                 if (instances.TryGetValue(identity, out var cached))
                     return (T)cached;
                 if (!activating.Add(identity))
@@ -147,7 +150,7 @@ namespace Xania.IoC
 
                 try
                 {
-                    object instance = factory.Activate(new ScopeResolver<TLifetime>(this, layer));
+                    object instance = registration.GetFactory(key).Activate(new ScopeResolver<TLifetime>(this, layer));
                     instances.Add(identity, instance);
                     if (instance is IDisposable disposable &&
                         !application.OwnsDisposable(disposable) &&
