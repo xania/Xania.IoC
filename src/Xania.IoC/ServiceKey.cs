@@ -24,7 +24,13 @@ namespace Xania.IoC
 
         internal Type LookupType { get; }
         internal bool IsCollection { get; }
-        internal abstract object ResolveOriginal(IResolver<Transient> resolver);
+        internal abstract object ResolveOriginal(IOriginalServiceResolver resolver);
+    }
+
+    // Projections need the original boxed instance for reference identity and ownership.
+    internal interface IOriginalServiceResolver
+    {
+        object ResolveOriginal<T, TLifetime>(ServiceKey<T, TLifetime> key) where TLifetime : Transient;
     }
 
     /// <summary>Identifies one service by reference, even among services of the same type and lifetime.</summary>
@@ -54,7 +60,7 @@ namespace Xania.IoC
 
         internal Func<object[], T> Project { get; }
 
-        internal override object ResolveOriginal(IResolver<Transient> resolver) => resolver.Resolve(this);
+        internal override object ResolveOriginal(IOriginalServiceResolver resolver) => resolver.ResolveOriginal(this);
 
         internal override object Identity { get; }
 

@@ -133,6 +133,40 @@ public class AssignableResolutionTests
     }
 
     [Fact]
+    public void DisposableStructProjectionsPreserveCachedBoxesAndOwnership()
+    {
+        var singleton = new ServiceKey<DisposableValue, Singleton>();
+        var scoped = new ServiceKey<DisposableValue, Scoped>();
+        var singletonLookup = ServiceKey<IDisposable, Singleton>.ByType();
+        var scopedLookup = ServiceKey<IDisposable, Scoped>.ByType();
+        var forward = new ServiceKey<IDisposable, Scoped>();
+        var singletonDisposals = 0;
+        var scopedDisposals = 0;
+        var layer = ServiceRegistry.Empty
+            .Register(singleton.Bind(() => new DisposableValue(() => singletonDisposals++)))
+            .Register(scoped.Bind(() => new DisposableValue(() => scopedDisposals++)));
+        var child = layer.Register(forward.Bind(singletonLookup, value => value));
+        using var application = new LifetimeHost().CreateApplication();
+        using var scope = application.CreateScope();
+
+        var singletonBox = application.Resolve(child, singletonLookup);
+        Assert.Same(singletonBox, application.Resolve(child, ServiceKey<object, Singleton>.ByType()));
+        Assert.Same(singletonBox, scope.Resolve(child, forward));
+        var scopedBox = scope.Resolve(layer, scopedLookup);
+        Assert.Same(scopedBox, scope.Resolve(layer, scopedLookup));
+        Assert.Same(scopedBox, scope.Resolve(layer, ServiceKey<object, Scoped>.ByType()));
+        Assert.Collection(scope.Resolve(layer, ServiceKey<IDisposable, Scoped>.All()),
+            value => Assert.Same(scopedBox, value), value => Assert.Same(singletonBox, value));
+
+        scope.Dispose();
+        Assert.Equal(1, scopedDisposals);
+        Assert.Equal(0, singletonDisposals);
+        application.Dispose();
+        Assert.Equal(1, singletonDisposals);
+        Assert.Equal(1, scopedDisposals);
+    }
+
+    [Fact]
     public void InvalidVarianceDirectionsAreNotInferredFromRuntimeValues()
     {
         var handler = new ServiceKey<IHandler<Derived>, Singleton>();
@@ -208,7 +242,25 @@ public class AssignableResolutionTests
             layer.Inspect(ServiceKey<IProducer<IReadOnlyList<int>>, Scoped>.ByType()).Kind);
     }
 
+    [Fact]
+    public void IncompatibleOpenFamilyDoesNotHideParentExactMatch()
+    {
+        var exact = new ServiceKey<Child<Derived>, Scoped>();
+        var expected = new Child<Derived>();
+        var layer = ServiceRegistry.Empty.Register(exact.Bind(() => expected))
+            .Register(new OpenGenericKey<Scoped>(typeof(Span<>)), typeof(Template<>));
+        using var application = new LifetimeHost().CreateApplication();
+        using var scope = application.CreateScope();
+
+        Assert.Same(expected, scope.Resolve(layer, ServiceKey<Child<Derived>, Scoped>.ByType()));
+    }
+
     private sealed record Consumer(IReadOnlyList<IHandler<Derived>> Handlers);
+
+    private readonly struct DisposableValue(Action dispose) : IDisposable
+    {
+        public void Dispose() => dispose();
+    }
 
     private sealed class DisposableService : Service, IDisposable
     {

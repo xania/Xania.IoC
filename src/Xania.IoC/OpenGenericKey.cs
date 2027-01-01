@@ -36,20 +36,21 @@ namespace Xania.IoC
             foreach (var arguments in InferArguments(request))
             {
                 Type service;
-                Type declaration;
                 try
                 {
                     service = ServiceDefinition.MakeGenericType(arguments);
-                    declaration = template.MakeGenericType(arguments);
+                    if (!request.IsAssignableFrom(service))
+                        continue;
+
+                    var contract = typeof(IOpenGenericFactory<,>).MakeGenericType(service, typeof(TLifetime));
+                    var declaration = template.MakeGenericType(arguments);
+                    if (!contract.IsAssignableFrom(declaration) || !seen.Add(service))
+                        continue;
                 }
                 catch (ArgumentException)
                 {
                     continue;
                 }
-
-                var contract = typeof(IOpenGenericFactory<,>).MakeGenericType(service, typeof(TLifetime));
-                if (!request.IsAssignableFrom(service) || !contract.IsAssignableFrom(declaration) || !seen.Add(service))
-                    continue;
 
                 yield return (ServiceKey)Activator.CreateInstance(
                     typeof(ServiceKey<,>).MakeGenericType(service, typeof(TLifetime)),

@@ -53,6 +53,9 @@ namespace Xania.IoC
         }
 
         private T ResolveSingleton<T, TLifetime>(ServiceRegistry layer, ServiceKey<T, TLifetime> key)
+            where TLifetime : Transient => (T)ResolveSingletonInstance(layer, key);
+
+        private object ResolveSingletonInstance<T, TLifetime>(ServiceRegistry layer, ServiceKey<T, TLifetime> key)
             where TLifetime : Transient
         {
             if (layer == null) throw new ArgumentNullException(nameof(layer));
@@ -87,12 +90,11 @@ namespace Xania.IoC
             }
 
             if (!ownsAttempt)
-                return (T)attempt.Completion.Task.GetAwaiter().GetResult();
+                return attempt.Completion.Task.GetAwaiter().GetResult();
 
             try
             {
-                var instance = factory.Activate(new SingletonResolver<TLifetime>(this, registration));
-                object completedInstance = instance;
+                object completedInstance = factory.Activate(new SingletonResolver<TLifetime>(this, registration));
                 lock (activationGate)
                 {
                     if (completedInstance is IDisposable disposable &&
@@ -100,7 +102,7 @@ namespace Xania.IoC
                         disposables.Add(new WeakReference<IDisposable>(disposable));
                     attempt.Completion.SetResult(completedInstance);
                 }
-                return instance;
+                return completedInstance;
             }
             catch (Exception error)
             {
@@ -110,12 +112,12 @@ namespace Xania.IoC
                     attempts.Remove(registration);
                 }
                 // Observe the task even when the failed attempt has no waiting callers.
-                return (T)attempt.Completion.Task.GetAwaiter().GetResult();
+                return attempt.Completion.Task.GetAwaiter().GetResult();
             }
         }
 
         private static T ResolveLookup<T, TLifetime>(ServiceRegistry layer, ServiceKey<T, TLifetime> key,
-            IResolver<Transient> resolver) where TLifetime : Transient
+            IOriginalServiceResolver resolver) where TLifetime : Transient
         {
             var selection = layer.Inspect(key);
             switch (selection.Kind)
@@ -222,7 +224,7 @@ namespace Xania.IoC
                 application.ResolveSingleton(layer, key);
         }
 
-        private sealed class TransientResolver : IResolver<Transient>
+        private sealed class TransientResolver : IResolver<Transient>, IOriginalServiceResolver
         {
             private readonly ApplicationLifetime application;
             private readonly ScopeLifetime scope;
@@ -240,16 +242,19 @@ namespace Xania.IoC
                 this.disposables = disposables;
             }
 
-            public T Resolve<T, TLifetime>(ServiceKey<T, TLifetime> key) where TLifetime : Transient
+            public T Resolve<T, TLifetime>(ServiceKey<T, TLifetime> key) where TLifetime : Transient =>
+                (T)ResolveOriginal(key);
+
+            public object ResolveOriginal<T, TLifetime>(ServiceKey<T, TLifetime> key) where TLifetime : Transient
             {
                 if (typeof(TLifetime) == typeof(Singleton))
-                    return application.ResolveSingleton(layer, key);
+                    return application.ResolveSingletonInstance(layer, key);
 
                 if (typeof(TLifetime) == typeof(Scoped))
                 {
                     if (scope == null)
                         throw new InvalidOperationException("Resolving a scoped dependency requires an active scope.");
-                    return scope.Resolve(layer, (ServiceKey<T, Scoped>)(object)key);
+                    return scope.ResolveScopedInstance(layer, (ServiceKey<T, Scoped>)(object)key);
                 }
 
                 if (key?.Project != null)
@@ -270,7 +275,7 @@ namespace Xania.IoC
                     // Keys are invariant. The lifetime dispatch above establishes the exact transient type.
                     registration.GuardOpenGenericExpansion(key.ServiceType, activating.Select(value => value.Registration));
                     var transientFactory = (ServiceFactory<T, Transient>)(object)registration.GetFactory(key);
-                    var instance = transientFactory.Activate(this);
+                    object instance = transientFactory.Activate(this);
                     if (instance is IDisposable disposable)
                     {
                         // Boxing a copied value cannot establish who owns the underlying resource.
@@ -332,6 +337,9 @@ namespace Xania.IoC
             }
 
             private T ResolveScoped<T, TLifetime>(ServiceRegistry layer, ServiceKey<T, TLifetime> key)
+                where TLifetime : Scoped => (T)ResolveScopedInstance(layer, key);
+
+            public object ResolveScopedInstance<T, TLifetime>(ServiceRegistry layer, ServiceKey<T, TLifetime> key)
                 where TLifetime : Scoped
             {
                 ThrowIfDisposed();
@@ -346,7 +354,7 @@ namespace Xania.IoC
 
                 var identity = (registration, layer, key.ServiceType);
                 if (instances.TryGetValue(identity, out var cached))
-                    return (T)cached;
+                    return cached;
                 if (!activating.Add(identity))
                     throw new InvalidOperationException($"A circular scoped dependency was found for {key.ServiceType}.");
 
@@ -359,7 +367,7 @@ namespace Xania.IoC
                         !application.OwnsDisposable(disposable) &&
                         !disposables.Exists(value => ReferenceEquals(value, disposable)))
                         disposables.Add(disposable);
-                    return (T)instance;
+                    return instance;
                 }
                 finally
                 {
