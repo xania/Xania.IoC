@@ -1,10 +1,110 @@
 using System;
+using System.Threading;
+using System.Threading.Tasks;
 using Xunit;
 
 namespace Xania.IoC.RuntimeTests;
 
 public class ApplicationLifetimeTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ConcurrentResolvesShareAnAttemptAndOnlySuccessIsCached(bool failFirstAttempt)
+    {
+        var timeout = TimeSpan.FromSeconds(10);
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var application = new LifetimeHost().CreateApplication();
+        var key = new ServiceKey<object, Singleton>();
+        var failure = new InvalidOperationException("First activation failed.");
+        var activations = 0;
+        var registry = ServiceRegistry.Empty.Register(key.Bind(() =>
+        {
+            if (Interlocked.Increment(ref activations) == 1)
+            {
+                entered.Set();
+                Assert.True(release.Wait(timeout));
+                if (failFirstAttempt)
+                    throw failure;
+            }
+
+            return new object();
+        }));
+
+        var first = Task.Run(() => application.Resolve(registry, key));
+        var waiterStarted = new TaskCompletionSource<Thread>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<object> second;
+        try
+        {
+            Assert.True(entered.Wait(timeout));
+            second = Task.Factory.StartNew(() =>
+            {
+                waiterStarted.SetResult(Thread.CurrentThread);
+                return application.Resolve(registry, key);
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+            var waiter = await waiterStarted.Task.WaitAsync(timeout);
+            Assert.True(SpinWait.SpinUntil(
+                () => (waiter.ThreadState & ThreadState.WaitSleepJoin) != 0 || second.IsCompleted, timeout));
+            Assert.False(second.IsCompleted);
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        if (failFirstAttempt)
+        {
+            Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(() => first.WaitAsync(timeout)));
+            Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(() => second.WaitAsync(timeout)));
+            Assert.Equal(1, activations);
+        }
+        else
+        {
+            Assert.Same(await first.WaitAsync(timeout), await second.WaitAsync(timeout));
+        }
+
+        var cached = application.Resolve(registry, key);
+        Assert.Same(cached, application.Resolve(registry, key));
+        Assert.Equal(failFirstAttempt ? 2 : 1, activations);
+    }
+
+    [Fact]
+    public void InitializeActivatesOnlyTheSelectedSingletonAndItsDependencies()
+    {
+        var dependency = new ServiceKey<object, Singleton>();
+        var selected = new ServiceKey<object, Singleton>();
+        var unrelated = new ServiceKey<int, Singleton>();
+        var value = new object();
+        var dependencyActivations = 0;
+        var selectedActivations = 0;
+        var unrelatedActivations = 0;
+        var registry = ServiceRegistry.Empty
+            .Register(dependency.Bind(() =>
+            {
+                dependencyActivations++;
+                return value;
+            }))
+            .Register(selected.Bind(dependency, resolved =>
+            {
+                selectedActivations++;
+                return resolved;
+            }))
+            .Register(unrelated.Bind(() => ++unrelatedActivations));
+
+        using var application = new LifetimeHost().CreateApplication();
+        application.Initialize(registry, selected);
+        application.Initialize(registry, selected);
+
+        Assert.Equal(1, dependencyActivations);
+        Assert.Equal(1, selectedActivations);
+        Assert.Equal(0, unrelatedActivations);
+        Assert.Same(value, application.Resolve(registry, selected));
+        Assert.Equal(1, selectedActivations);
+        Assert.Equal(1, application.Resolve(registry, unrelated));
+    }
+
     [Fact]
     public void RegistrationAndApplicationCreationLeaveSingletonActivationLazy()
     {
