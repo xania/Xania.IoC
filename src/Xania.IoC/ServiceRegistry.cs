@@ -54,7 +54,11 @@ namespace Xania.IoC
         }
 
         /// <summary>Registers a template that takes the service's generic arguments in the same order.</summary>
-        public ServiceRegistry Register<TLifetime>(OpenGenericKey<TLifetime> key, Type template)
+        public ServiceRegistry Register(OpenGenericKey<Scoped> key, Type template) => RegisterOpen(key, template);
+
+        public ServiceRegistry Register(OpenGenericKey<Transient> key, Type template) => RegisterOpen(key, template);
+
+        private ServiceRegistry RegisterOpen<TLifetime>(OpenGenericKey<TLifetime> key, Type template)
             where TLifetime : Transient
         {
             CheckTemplate(key, template);
@@ -64,7 +68,11 @@ namespace Xania.IoC
         }
 
         /// <summary>Replaces an open generic template in a child layer.</summary>
-        public ServiceRegistry Override<TLifetime>(OpenGenericKey<TLifetime> key, Type template)
+        public ServiceRegistry Override(OpenGenericKey<Scoped> key, Type template) => OverrideOpen(key, template);
+
+        public ServiceRegistry Override(OpenGenericKey<Transient> key, Type template) => OverrideOpen(key, template);
+
+        private ServiceRegistry OverrideOpen<TLifetime>(OpenGenericKey<TLifetime> key, Type template)
             where TLifetime : Transient
         {
             CheckTemplate(key, template);
@@ -78,6 +86,8 @@ namespace Xania.IoC
         {
             if (key == null) throw new ArgumentNullException(nameof(key));
             if (template == null) throw new ArgumentNullException(nameof(template));
+            if (typeof(TLifetime) == typeof(Singleton))
+                throw new ArgumentException("Open generic registrations cannot be singletons. Register an explicitly closed singleton instead.", nameof(key));
             if (!template.IsGenericTypeDefinition || !template.IsClass || template.IsAbstract ||
                 template.GetGenericArguments().Length != key.ServiceDefinition.GetGenericArguments().Length ||
                 template.GetConstructor(Type.EmptyTypes) == null)
@@ -199,9 +209,15 @@ namespace Xania.IoC
         public bool TryGetFactory<T, TLifetime>(ServiceKey<T, TLifetime> key, out ServiceFactory<T, TLifetime> factory)
             where TLifetime : Transient
         {
+            return FindRegistration(key, out factory) != null;
+        }
+
+        internal ServiceRegistry FindRegistration<T, TLifetime>(ServiceKey<T, TLifetime> key,
+            out ServiceFactory<T, TLifetime> factory) where TLifetime : Transient
+        {
             var registration = FindRegistration(key);
             factory = registration?.GetFactory(key);
-            return registration != null;
+            return registration;
         }
 
         internal ServiceRegistry FindRegistration(ServiceKey key)

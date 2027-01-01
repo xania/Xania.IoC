@@ -38,7 +38,7 @@ outside a factory is beyond these checks.
 
 ## Open generic registrations
 
-An open key identifies a family of services with one lifetime. Implement
+An open key identifies a family of services with one lifetime. Only scoped or transient open registrations are supported; explicitly closed singleton services use the regular typed registration. Implement
 `IOpenGenericFactory<TService, TLifetime>` on an open generic class with a
 public parameterless constructor. Use the regular typed `Bind` overloads
 to declare dependencies for each closure.
@@ -49,9 +49,9 @@ using Xania.IoC;
 public sealed class Store<T> { }
 public sealed record Repository<T>(Store<T> Store);
 
-public sealed class StoreTemplate<T> : IOpenGenericFactory<Store<T>, Singleton>
+public sealed class StoreTemplate<T> : IOpenGenericFactory<Store<T>, Scoped>
 {
-    public ServiceFactory<Store<T>, Singleton> Bind(ServiceKey<Store<T>, Singleton> key) =>
+    public ServiceFactory<Store<T>, Scoped> Bind(ServiceKey<Store<T>, Scoped> key) =>
         key.Bind(() => new Store<T>());
 }
 
@@ -63,7 +63,7 @@ public sealed class RepositoryTemplate<T> : IOpenGenericFactory<Repository<T>, S
 
 public static class OpenKeys
 {
-    public static readonly OpenGenericKey<Singleton> Store = new(typeof(Store<>));
+    public static readonly OpenGenericKey<Scoped> Store = new(typeof(Store<>));
     public static readonly OpenGenericKey<Scoped> Repository = new(typeof(Repository<>));
 
     public static ServiceRegistry Register() => ServiceRegistry.Empty

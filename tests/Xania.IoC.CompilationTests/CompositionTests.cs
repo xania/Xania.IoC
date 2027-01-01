@@ -87,6 +87,33 @@ public class CompositionTests
     }
 
     [Theory]
+    [InlineData("Singleton", false)]
+    [InlineData("Scoped", true)]
+    [InlineData("Transient", true)]
+    public void OpenRegistrationRejectsSingletonLifetimeAtCompilation(string lifetime, bool allowed)
+    {
+        var errors = Compile($$"""
+            class Store<T> { }
+            class Template<T> : IOpenGenericFactory<Store<T>, {{lifetime}}>
+            {
+                public ServiceFactory<Store<T>, {{lifetime}}> Bind(ServiceKey<Store<T>, {{lifetime}}> key) =>
+                    key.Bind(() => new Store<T>());
+            }
+            class Registration
+            {
+                ServiceRegistry Register(OpenGenericKey<{{lifetime}}> key) =>
+                    ServiceRegistry.Empty.Register(key, typeof(Template<>));
+                ServiceRegistry Override(OpenGenericKey<{{lifetime}}> key) =>
+                    ServiceRegistry.Empty.Override(key, typeof(Template<>));
+            }
+            """);
+        if (allowed)
+            Assert.Empty(errors);
+        else
+            Assert.Equal(2, errors.Length);
+    }
+
+    [Theory]
     [InlineData("Singleton")]
     [InlineData("Scoped")]
     [InlineData("Transient")]
