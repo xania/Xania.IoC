@@ -1,14 +1,16 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace Xania.IoC
 {
     /// <summary>Owns the singleton instances activated through its registration layers.</summary>
-    /// <remarks>The host must serialize calls to this lifetime.</remarks>
     public sealed class ApplicationLifetime : IApplicationLifetime
     {
-        private readonly Dictionary<ServiceRegistry, object> instances = new Dictionary<ServiceRegistry, object>();
-        private readonly HashSet<ServiceRegistry> activating = new HashSet<ServiceRegistry>();
+        private readonly object activationGate = new object();
+        private readonly Dictionary<ServiceRegistry, ActivationAttempt> attempts =
+            new Dictionary<ServiceRegistry, ActivationAttempt>();
         private readonly List<IDisposable> disposables = new List<IDisposable>();
         private bool disposed;
 
@@ -17,50 +19,88 @@ namespace Xania.IoC
         /// <summary>Resolves a singleton using the nearest registration visible from the layer.</summary>
         public T Resolve<T>(ServiceRegistry layer, ServiceKey<T, Singleton> key) => ResolveSingleton(layer, key);
 
+        /// <summary>Activates the selected singleton and its dependencies before first use.</summary>
+        public void Initialize<T>(ServiceRegistry layer, ServiceKey<T, Singleton> key) => ResolveSingleton(layer, key);
+
         private T ResolveSingleton<T, TLifetime>(ServiceRegistry layer, ServiceKey<T, TLifetime> key)
             where TLifetime : Transient
         {
-            ThrowIfDisposed();
             if (layer == null) throw new ArgumentNullException(nameof(layer));
 
-            var registration = layer.FindRegistration(key, out var factory);
-            if (registration == null)
-                throw new InvalidOperationException($"No singleton registration was found for {key.ServiceType}.");
+            ServiceRegistry registration;
+            ServiceFactory<T, TLifetime> factory;
+            ActivationAttempt attempt;
+            bool ownsAttempt;
+            lock (activationGate)
+            {
+                ThrowIfDisposed();
+                registration = layer.FindRegistration(key, out factory);
+                if (registration == null)
+                    throw new InvalidOperationException($"No singleton registration was found for {key.ServiceType}.");
 
-            if (instances.TryGetValue(registration, out var cached))
-                return (T)cached;
+                ownsAttempt = !attempts.TryGetValue(registration, out attempt);
+                if (ownsAttempt)
+                {
+                    attempt = new ActivationAttempt();
+                    attempts.Add(registration, attempt);
+                }
+                else if (!attempt.Completion.Task.IsCompleted && attempt.OwnerThreadId == Thread.CurrentThread.ManagedThreadId)
+                {
+                    throw new InvalidOperationException($"A circular singleton dependency was found for {key.ServiceType}.");
+                }
+            }
 
-            if (!activating.Add(registration))
-                throw new InvalidOperationException($"A circular singleton dependency was found for {key.ServiceType}.");
+            if (!ownsAttempt)
+                return (T)attempt.Completion.Task.GetAwaiter().GetResult();
 
             try
             {
-                object instance = factory.Activate(new SingletonResolver<TLifetime>(this, registration));
-                instances.Add(registration, instance);
-                if (instance is IDisposable disposable && !disposables.Exists(value => ReferenceEquals(value, disposable)))
-                    disposables.Add(disposable);
-                return (T)instance;
+                var instance = factory.Activate(new SingletonResolver<TLifetime>(this, registration));
+                lock (activationGate)
+                {
+                    if (instance is IDisposable disposable && !disposables.Exists(value => ReferenceEquals(value, disposable)))
+                        disposables.Add(disposable);
+                    attempt.Completion.SetResult(instance);
+                }
+                return instance;
             }
-            finally
+            catch (Exception error)
             {
-                activating.Remove(registration);
+                lock (activationGate)
+                {
+                    attempt.Completion.SetException(error);
+                    attempts.Remove(registration);
+                }
+                // Observe the task even when the failed attempt has no waiting callers.
+                return (T)attempt.Completion.Task.GetAwaiter().GetResult();
             }
         }
 
         public IScopeLifetime CreateScope()
         {
-            ThrowIfDisposed();
-            return new ScopeLifetime(this);
+            lock (activationGate)
+            {
+                ThrowIfDisposed();
+                return new ScopeLifetime(this);
+            }
         }
 
         public void Dispose()
         {
-            if (disposed) return;
-            if (activating.Count != 0)
-                throw new InvalidOperationException("The application cannot be disposed during singleton activation.");
+            lock (activationGate)
+            {
+                if (disposed) return;
+                foreach (var attempt in attempts.Values)
+                {
+                    if (!attempt.Completion.Task.IsCompleted)
+                        throw new InvalidOperationException("The application cannot be disposed during singleton activation.");
+                }
 
-            disposed = true;
-            instances.Clear();
+                disposed = true;
+                attempts.Clear();
+            }
+
+            // Once disposed, only this call can access the disposal list.
             List<Exception> errors = null;
             for (var index = disposables.Count - 1; index >= 0; index--)
             {
@@ -82,6 +122,13 @@ namespace Xania.IoC
         private void ThrowIfDisposed()
         {
             if (disposed) throw new ObjectDisposedException(nameof(ApplicationLifetime));
+        }
+
+        private sealed class ActivationAttempt
+        {
+            public int OwnerThreadId { get; } = Thread.CurrentThread.ManagedThreadId;
+            public TaskCompletionSource<object> Completion { get; } =
+                new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
         private bool OwnsDisposable(IDisposable instance) =>
