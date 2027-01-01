@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -152,10 +153,10 @@ namespace Xania.IoC
         private sealed class ScopeLifetime : IScopeLifetime
         {
             private readonly ApplicationLifetime application;
-            private readonly Dictionary<(ServiceRegistry Registration, ServiceRegistry Layer), object> instances =
-                new Dictionary<(ServiceRegistry Registration, ServiceRegistry Layer), object>();
-            private readonly HashSet<(ServiceRegistry Registration, ServiceRegistry Layer)> activating =
-                new HashSet<(ServiceRegistry Registration, ServiceRegistry Layer)>();
+            private readonly Dictionary<(ServiceRegistry Registration, ServiceRegistry Layer, Type ServiceType), object> instances =
+                new Dictionary<(ServiceRegistry Registration, ServiceRegistry Layer, Type ServiceType), object>();
+            private readonly HashSet<(ServiceRegistry Registration, ServiceRegistry Layer, Type ServiceType)> activating =
+                new HashSet<(ServiceRegistry Registration, ServiceRegistry Layer, Type ServiceType)>();
             private readonly List<IDisposable> disposables = new List<IDisposable>();
             private bool disposed;
 
@@ -182,11 +183,11 @@ namespace Xania.IoC
                 application.ThrowIfDisposed();
                 if (layer == null) throw new ArgumentNullException(nameof(layer));
 
-                var registration = layer.FindRegistration(key, out var factory);
+                var registration = layer.FindRegistration(key);
                 if (registration == null)
                     throw new InvalidOperationException($"No scoped registration was found for {key.ServiceType}.");
 
-                var identity = (registration, layer);
+                var identity = (registration, layer, key.ServiceType);
                 if (instances.TryGetValue(identity, out var cached))
                     return (T)cached;
                 if (!activating.Add(identity))
@@ -194,7 +195,8 @@ namespace Xania.IoC
 
                 try
                 {
-                    object instance = factory.Activate(new ScopeResolver<TLifetime>(this, layer));
+                    registration.GuardOpenGenericExpansion(key.ServiceType, activating.Select(value => value.Registration));
+                    object instance = registration.GetFactory(key).Activate(new ScopeResolver<TLifetime>(this, layer));
                     instances.Add(identity, instance);
                     if (instance is IDisposable disposable &&
                         !application.OwnsDisposable(disposable) &&
