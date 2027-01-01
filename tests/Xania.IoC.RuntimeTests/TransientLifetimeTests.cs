@@ -1,4 +1,6 @@
 using System;
+using System.Threading;
+using System.Threading.Tasks;
 using Xunit;
 
 namespace Xania.IoC.RuntimeTests;
@@ -85,6 +87,45 @@ public class TransientLifetimeTests
         application.Dispose();
         Assert.Equal(1, singletonResource.DisposeCount);
         Assert.Equal(1, scopedResource.DisposeCount);
+    }
+
+    [Fact]
+    public async Task PreviouslyResolvedAliasRemainsBorrowedDuringOtherSingletonActivation()
+    {
+        using var application = new LifetimeHost().CreateApplication();
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var timeout = TimeSpan.FromSeconds(10);
+        var singleton = new ServiceKey<Resource, Singleton>();
+        var other = new ServiceKey<Resource, Singleton>();
+        var alias = new ServiceKey<Resource, Transient>();
+        var root = ServiceRegistry.Empty.Register(singleton.Bind(() => new Resource()));
+        var borrowed = application.Resolve(root, singleton);
+        var layer = root.Register(alias.Bind(() => borrowed)).Register(other.Bind(() =>
+        {
+            entered.Set();
+            Assert.True(release.Wait(timeout));
+            return new Resource();
+        }));
+
+        var activation = Task.Run(() => application.Resolve(layer, other));
+        try
+        {
+            Assert.True(entered.Wait(timeout));
+            using var result = application.ResolveOwned(layer, alias);
+            Assert.Same(borrowed, result.Value);
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        var otherResource = await activation.WaitAsync(timeout);
+        Assert.Equal(0, borrowed.DisposeCount);
+        Assert.Equal(0, otherResource.DisposeCount);
+        application.Dispose();
+        Assert.Equal(1, borrowed.DisposeCount);
+        Assert.Equal(1, otherResource.DisposeCount);
     }
 
     [Fact]
