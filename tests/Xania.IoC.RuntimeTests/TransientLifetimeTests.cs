@@ -186,6 +186,28 @@ public class TransientLifetimeTests
         Assert.Equal(1, resource.DisposeCount);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DisposalDuringActivationReleasesFreshResultsButLeavesSingletonAliasesAlone(bool returnAlias)
+    {
+        using var application = new LifetimeHost().CreateApplication();
+        var singleton = new ServiceKey<Resource, Singleton>();
+        var transient = new ServiceKey<Resource, Transient>();
+        var registrations = ServiceRegistry.Empty.Register(singleton.Bind(() => new Resource()));
+        var borrowed = application.Resolve(registrations, singleton);
+        var result = returnAlias ? borrowed : new Resource();
+        var layer = registrations.Register(transient.Bind(() =>
+        {
+            application.Dispose();
+            return result;
+        }));
+
+        Assert.Throws<ObjectDisposedException>(() => application.ResolveOwned(layer, transient));
+        Assert.Equal(1, result.DisposeCount);
+        Assert.Equal(1, borrowed.DisposeCount);
+    }
+
     private readonly struct StructResource(Resource counter) : IDisposable
     {
         public void Dispose() => counter.Dispose();

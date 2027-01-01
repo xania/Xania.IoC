@@ -11,7 +11,8 @@ namespace Xania.IoC
         private readonly object activationGate = new object();
         private readonly Dictionary<ServiceRegistry, ActivationAttempt> attempts =
             new Dictionary<ServiceRegistry, ActivationAttempt>();
-        private readonly List<IDisposable> disposables = new List<IDisposable>();
+        // Completed attempts keep these instances alive until disposal takes ownership of them.
+        private readonly List<WeakReference<IDisposable>> disposables = new List<WeakReference<IDisposable>>();
         private bool disposed;
 
         internal ApplicationLifetime() { }
@@ -84,11 +85,13 @@ namespace Xania.IoC
             try
             {
                 var instance = factory.Activate(new SingletonResolver<TLifetime>(this, registration));
+                object completedInstance = instance;
                 lock (activationGate)
                 {
-                    if (instance is IDisposable disposable && !disposables.Exists(value => ReferenceEquals(value, disposable)))
-                        disposables.Add(disposable);
-                    attempt.Completion.SetResult(instance);
+                    if (completedInstance is IDisposable disposable &&
+                        !disposables.Exists(reference => reference.TryGetTarget(out var value) && ReferenceEquals(value, disposable)))
+                        disposables.Add(new WeakReference<IDisposable>(disposable));
+                    attempt.Completion.SetResult(completedInstance);
                 }
                 return instance;
             }
@@ -115,6 +118,7 @@ namespace Xania.IoC
 
         public void Dispose()
         {
+            var resources = new List<IDisposable>();
             lock (activationGate)
             {
                 if (disposed) return;
@@ -125,16 +129,20 @@ namespace Xania.IoC
                 }
 
                 disposed = true;
+                foreach (var reference in disposables)
+                {
+                    if (reference.TryGetTarget(out var resource))
+                        resources.Add(resource);
+                }
                 attempts.Clear();
             }
 
-            // Once disposed, only this call can access the disposal list.
             List<Exception> errors = null;
-            for (var index = disposables.Count - 1; index >= 0; index--)
+            for (var index = resources.Count - 1; index >= 0; index--)
             {
                 try
                 {
-                    disposables[index].Dispose();
+                    resources[index].Dispose();
                 }
                 catch (Exception error)
                 {
@@ -143,7 +151,6 @@ namespace Xania.IoC
                 }
             }
 
-            disposables.Clear();
             if (errors != null) throw new AggregateException(errors);
         }
 
@@ -161,11 +168,19 @@ namespace Xania.IoC
 
         private bool OwnsDisposable(IDisposable instance)
         {
+            var owned = OwnsDisposable(instance, out var applicationDisposed);
+            if (applicationDisposed)
+                throw new ObjectDisposedException(nameof(ApplicationLifetime));
+            return owned;
+        }
+
+        private bool OwnsDisposable(IDisposable instance, out bool applicationDisposed)
+        {
             lock (activationGate)
             {
-                // Disposal marks the application disposed under this gate before walking the list.
-                ThrowIfDisposed();
-                return disposables.Exists(value => ReferenceEquals(value, instance));
+                // A factory that overlaps disposal still needs to recognize borrowed aliases.
+                applicationDisposed = disposed;
+                return disposables.Exists(reference => reference.TryGetTarget(out var value) && ReferenceEquals(value, instance));
             }
         }
 
@@ -233,10 +248,12 @@ namespace Xania.IoC
                         if (disposable.GetType().IsValueType)
                             throw new InvalidOperationException("Disposable transient results must be reference types.");
 
-                        if (!application.OwnsDisposable(disposable) &&
+                        if (!application.OwnsDisposable(disposable, out var applicationDisposed) &&
                             (scope == null || !scope.OwnsDisposable(disposable)) &&
                             !disposables.Exists(value => ReferenceEquals(value, disposable)))
                             disposables.Add(disposable);
+                        if (applicationDisposed)
+                            throw new ObjectDisposedException(nameof(ApplicationLifetime));
                     }
                     return instance;
                 }
