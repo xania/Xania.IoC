@@ -84,6 +84,9 @@ namespace Xania.IoC
             if (disposed) throw new ObjectDisposedException(nameof(ApplicationLifetime));
         }
 
+        private bool OwnsDisposable(IDisposable instance) =>
+            disposables.Exists(value => ReferenceEquals(value, instance));
+
         private sealed class SingletonResolver<TLifetime> : IResolver<TLifetime> where TLifetime : Transient
         {
             private readonly ApplicationLifetime application;
@@ -146,7 +149,9 @@ namespace Xania.IoC
                 {
                     object instance = factory.Activate(new ScopeResolver<TLifetime>(this, layer));
                     instances.Add(identity, instance);
-                    if (instance is IDisposable disposable && !disposables.Exists(value => ReferenceEquals(value, disposable)))
+                    if (instance is IDisposable disposable &&
+                        !application.OwnsDisposable(disposable) &&
+                        !disposables.Exists(value => ReferenceEquals(value, disposable)))
                         disposables.Add(disposable);
                     return (T)instance;
                 }

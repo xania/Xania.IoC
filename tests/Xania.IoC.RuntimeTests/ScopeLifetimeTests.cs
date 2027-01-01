@@ -74,6 +74,32 @@ public class ScopeLifetimeTests
         Assert.Equal(1, applicationService.DisposeCount);
     }
 
+    [Fact]
+    public void ScopedAliasLeavesDisposalOfSingletonToApplication()
+    {
+        var singleton = new ServiceKey<ScopedService, Singleton>();
+        var scoped = new ServiceKey<ScopedService, Scoped>();
+        var layer = ServiceRegistry.Empty
+            .Register(singleton.Bind(() => new ScopedService("application")))
+            .Register(scoped.Bind(singleton, value => value));
+
+        using var application = new LifetimeHost().CreateApplication();
+        using var outer = application.CreateScope();
+        using var inner = outer.CreateScope();
+        var instance = inner.Resolve(layer, scoped);
+        Assert.Same(instance, outer.Resolve(layer, scoped));
+
+        inner.Dispose();
+        Assert.Equal(0, instance.DisposeCount);
+        Assert.Same(instance, outer.Resolve(layer, singleton));
+
+        outer.Dispose();
+        Assert.Equal(0, instance.DisposeCount);
+
+        application.Dispose();
+        Assert.Equal(1, instance.DisposeCount);
+    }
+
     private sealed class ScopedService(string value) : IDisposable
     {
         public string Value { get; } = value;
