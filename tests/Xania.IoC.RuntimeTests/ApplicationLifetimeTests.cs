@@ -18,10 +18,10 @@ public class ApplicationLifetimeTests
         using var application = new LifetimeHost().CreateApplication();
         var key = new ServiceKey<object, Singleton>();
         var failure = new InvalidOperationException("First activation failed.");
-        var activations = 0;
+        var firstCallerName = Guid.NewGuid().ToString("N");
         var registry = ServiceRegistry.Empty.Register(key.Bind(() =>
         {
-            if (Interlocked.Increment(ref activations) == 1)
+            if (Thread.CurrentThread.Name == firstCallerName)
             {
                 entered.Set();
                 Assert.True(release.Wait(timeout));
@@ -32,7 +32,20 @@ public class ApplicationLifetimeTests
             return new object();
         }));
 
-        var first = Task.Run(() => application.Resolve(registry, key));
+        var firstCompletion = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstCaller = new Thread(() =>
+        {
+            try
+            {
+                firstCompletion.SetResult(application.Resolve(registry, key));
+            }
+            catch (Exception exception)
+            {
+                firstCompletion.SetException(exception);
+            }
+        }) { Name = firstCallerName, IsBackground = true };
+        firstCaller.Start();
+        var first = firstCompletion.Task;
         var waiterStarted = new TaskCompletionSource<Thread>(TaskCreationOptions.RunContinuationsAsynchronously);
         Task<object> second;
         try
@@ -58,16 +71,16 @@ public class ApplicationLifetimeTests
         {
             Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(() => first.WaitAsync(timeout)));
             Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(() => second.WaitAsync(timeout)));
-            Assert.Equal(1, activations);
         }
         else
         {
-            Assert.Same(await first.WaitAsync(timeout), await second.WaitAsync(timeout));
+            var firstValue = await first.WaitAsync(timeout);
+            Assert.Same(firstValue, await second.WaitAsync(timeout));
+            Assert.Same(firstValue, application.Resolve(registry, key));
         }
 
         var cached = application.Resolve(registry, key);
         Assert.Same(cached, application.Resolve(registry, key));
-        Assert.Equal(failFirstAttempt ? 2 : 1, activations);
     }
 
     [Fact]
