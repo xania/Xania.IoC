@@ -56,6 +56,67 @@ public class CompositionTests
     }
 
     [Theory]
+    [InlineData("Singleton", "Singleton", true)]
+    [InlineData("Singleton", "Scoped", false)]
+    [InlineData("Singleton", "Transient", false)]
+    [InlineData("Scoped", "Singleton", true)]
+    [InlineData("Scoped", "Scoped", true)]
+    [InlineData("Scoped", "Transient", false)]
+    [InlineData("Transient", "Singleton", true)]
+    [InlineData("Transient", "Scoped", true)]
+    [InlineData("Transient", "Transient", true)]
+    public void OpenTemplateChecksDeclaredDependencyLifetime(string consumer, string dependency, bool allowed)
+    {
+        var errors = Compile($$"""
+            class Store<T> { }
+            class Repository<T>(Store<T> store) { }
+
+            class Template<T> : IOpenGenericFactory<Repository<T>, {{consumer}}>
+            {
+                private static readonly OpenGenericKey<{{dependency}}> Store = new(typeof(Store<>));
+
+                public ServiceFactory<Repository<T>, {{consumer}}> Bind(ServiceKey<Repository<T>, {{consumer}}> key) =>
+                    key.Bind(Store.Close<Store<T>>(), store => new Repository<T>(store));
+            }
+            """);
+
+        if (allowed)
+            Assert.Empty(errors);
+        else
+            Assert.Equal("CS0311", Assert.Single(errors).Id);
+    }
+
+    [Theory]
+    [InlineData("Singleton", false)]
+    [InlineData("Scoped", true)]
+    [InlineData("Transient", true)]
+    public void OpenRegistrationRejectsSingletonLifetimeAtCompilation(string lifetime, bool allowed)
+    {
+        var errors = Compile($$"""
+            class Store<T> { }
+            class Template<T> : IOpenGenericFactory<Store<T>, {{lifetime}}>
+            {
+                public ServiceFactory<Store<T>, {{lifetime}}> Bind(ServiceKey<Store<T>, {{lifetime}}> key) =>
+                    key.Bind(() => new Store<T>());
+            }
+            class Registration
+            {
+                ServiceRegistry Register(OpenGenericKey<{{lifetime}}> key) =>
+                    ServiceRegistry.Empty.Register(key, typeof(Template<>));
+                ServiceRegistry Override(OpenGenericKey<{{lifetime}}> key) =>
+                    ServiceRegistry.Empty.Override(key, typeof(Template<>));
+            }
+            """);
+        if (allowed)
+            Assert.Empty(errors);
+        else
+        {
+            Assert.Equal(2, errors.Length);
+            Assert.All(errors, error => Assert.Equal("CS1503", error.Id));
+        }
+    }
+
+    [Theory]
     [InlineData("Singleton")]
     [InlineData("Scoped")]
     [InlineData("Transient")]
@@ -174,7 +235,9 @@ public class CompositionTests
             }
             """);
 
-        Assert.Equal("CS0411", Assert.Single(errors).Id);
+        // The open-registration overloads change overload-resolution diagnostics, but the invalid closed override still must not compile.
+        Assert.Equal(2, errors.Length);
+        Assert.All(errors, error => Assert.Equal("CS1503", error.Id));
     }
 
     private static readonly string Runtime = Path.GetDirectoryName(typeof(object).Assembly.Location)!;

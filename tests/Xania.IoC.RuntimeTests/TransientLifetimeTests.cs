@@ -208,6 +208,28 @@ public class TransientLifetimeTests
         Assert.Equal(1, borrowed.DisposeCount);
     }
 
+    [Fact]
+    public void DisposalDuringNonDisposableActivationReleasesPriorTransientsAndRejectsBorrowedWrapper()
+    {
+        using var application = new LifetimeHost().CreateApplication();
+        var singleton = new ServiceKey<Resource, Singleton>();
+        var leaf = new ServiceKey<Resource, Transient>();
+        var root = new ServiceKey<Tuple<Resource, Resource>, Transient>();
+        var owned = new Resource();
+        var registrations = ServiceRegistry.Empty.Register(singleton.Bind(() => new Resource()));
+        var borrowed = application.Resolve(registrations, singleton);
+        var layer = registrations.Register(leaf.Bind(() => owned)).Register(root.Bind(leaf, singleton, (first, second) =>
+        {
+            application.Dispose();
+            return Tuple.Create(first, second);
+        }));
+
+        Assert.Throws<ObjectDisposedException>(() => application.ResolveOwned(layer, root));
+        application.Dispose();
+        Assert.Equal(1, owned.DisposeCount);
+        Assert.Equal(1, borrowed.DisposeCount);
+    }
+
     private readonly struct StructResource(Resource counter) : IDisposable
     {
         public void Dispose() => counter.Dispose();

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -205,7 +206,8 @@ namespace Xania.IoC
             private readonly ScopeLifetime scope;
             private readonly ServiceRegistry layer;
             private readonly List<IDisposable> disposables;
-            private readonly HashSet<ServiceRegistry> activating = new HashSet<ServiceRegistry>();
+            private readonly HashSet<(ServiceRegistry Registration, Type ServiceType)> activating =
+                new HashSet<(ServiceRegistry Registration, Type ServiceType)>();
 
             public TransientResolver(ApplicationLifetime application, ScopeLifetime scope, ServiceRegistry layer,
                 List<IDisposable> disposables)
@@ -228,19 +230,21 @@ namespace Xania.IoC
                     return scope.Resolve(layer, (ServiceKey<T, Scoped>)(object)key);
                 }
 
-                var registration = layer.FindRegistration(key, out var factory);
+                var registration = layer.FindRegistration(key);
                 if (registration == null)
                     throw new InvalidOperationException($"No transient registration was found for {key.ServiceType}.");
                 var resultType = Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T);
                 if (resultType.IsValueType && typeof(IDisposable).IsAssignableFrom(resultType))
                     throw new InvalidOperationException("Disposable transient results must be reference types.");
-                if (!activating.Add(registration))
+                var identity = (registration, key.ServiceType);
+                if (!activating.Add(identity))
                     throw new InvalidOperationException($"A circular transient dependency was found for {key.ServiceType}.");
 
                 try
                 {
                     // Keys are invariant. The lifetime dispatch above establishes the exact transient type.
-                    var transientFactory = (ServiceFactory<T, Transient>)(object)factory;
+                    registration.GuardOpenGenericExpansion(key.ServiceType, activating.Select(value => value.Registration));
+                    var transientFactory = (ServiceFactory<T, Transient>)(object)registration.GetFactory(key);
                     var instance = transientFactory.Activate(this);
                     if (instance is IDisposable disposable)
                     {
@@ -255,11 +259,17 @@ namespace Xania.IoC
                         if (applicationDisposed)
                             throw new ObjectDisposedException(nameof(ApplicationLifetime));
                     }
+                    else
+                    {
+                        // Even a non-disposable wrapper may borrow an already disposed singleton.
+                        lock (application.activationGate)
+                            application.ThrowIfDisposed();
+                    }
                     return instance;
                 }
                 finally
                 {
-                    activating.Remove(registration);
+                    activating.Remove(identity);
                 }
             }
         }
@@ -267,10 +277,10 @@ namespace Xania.IoC
         private sealed class ScopeLifetime : IScopeLifetime
         {
             private readonly ApplicationLifetime application;
-            private readonly Dictionary<(ServiceRegistry Registration, ServiceRegistry Layer), object> instances =
-                new Dictionary<(ServiceRegistry Registration, ServiceRegistry Layer), object>();
-            private readonly HashSet<(ServiceRegistry Registration, ServiceRegistry Layer)> activating =
-                new HashSet<(ServiceRegistry Registration, ServiceRegistry Layer)>();
+            private readonly Dictionary<(ServiceRegistry Registration, ServiceRegistry Layer, Type ServiceType), object> instances =
+                new Dictionary<(ServiceRegistry Registration, ServiceRegistry Layer, Type ServiceType), object>();
+            private readonly HashSet<(ServiceRegistry Registration, ServiceRegistry Layer, Type ServiceType)> activating =
+                new HashSet<(ServiceRegistry Registration, ServiceRegistry Layer, Type ServiceType)>();
             private readonly List<IDisposable> disposables = new List<IDisposable>();
             private bool disposed;
 
@@ -303,11 +313,11 @@ namespace Xania.IoC
                 application.ThrowIfDisposed();
                 if (layer == null) throw new ArgumentNullException(nameof(layer));
 
-                var registration = layer.FindRegistration(key, out var factory);
+                var registration = layer.FindRegistration(key);
                 if (registration == null)
                     throw new InvalidOperationException($"No scoped registration was found for {key.ServiceType}.");
 
-                var identity = (registration, layer);
+                var identity = (registration, layer, key.ServiceType);
                 if (instances.TryGetValue(identity, out var cached))
                     return (T)cached;
                 if (!activating.Add(identity))
@@ -315,7 +325,8 @@ namespace Xania.IoC
 
                 try
                 {
-                    object instance = factory.Activate(new ScopeResolver<TLifetime>(this, layer));
+                    registration.GuardOpenGenericExpansion(key.ServiceType, activating.Select(value => value.Registration));
+                    object instance = registration.GetFactory(key).Activate(new ScopeResolver<TLifetime>(this, layer));
                     instances.Add(identity, instance);
                     if (instance is IDisposable disposable &&
                         !application.OwnsDisposable(disposable) &&
