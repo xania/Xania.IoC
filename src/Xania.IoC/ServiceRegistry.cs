@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace Xania.IoC
 {
@@ -194,6 +195,7 @@ namespace Xania.IoC
                     continue;
                 }
 
+                registration.GuardOpenGenericExpansion(current.ServiceType, active.Select(value => value.Registration));
                 path.Add(entry);
                 pending.Push((current, visibleFrom, true));
                 // ApplicationLifetime resolves a singleton's dependencies from its
@@ -205,6 +207,41 @@ namespace Xania.IoC
                     pending.Push((declared[index], dependencyVisibility, false));
             }
         }
+        // Templates can recursively close ever larger types without repeating an
+        // exact service identity. Bound that expansion before creating the next
+        // factory, in validation and activation alike. No singleton/cache changes.
+        internal void GuardOpenGenericExpansion(Type serviceType, IEnumerable<ServiceRegistry> active)
+        {
+            if (!(factory is Type template))
+                return;
+
+            const int maximumActiveClosures = 32;
+            const int maximumTypeNodes = 256;
+            var openDepth = 0;
+            foreach (var registration in active)
+                if (registration.factory is Type && ++openDepth > maximumActiveClosures)
+                    throw new InvalidOperationException(
+                        $"Open generic dependency expansion exceeded {maximumActiveClosures} active closures for template {template}. Check its declared dependencies.");
+
+            // Bound structural growth too: Node<Pair<T,T>> can double the
+            // constructed type's size at each step even on a short path.
+            var types = new Stack<Type>();
+            types.Push(serviceType);
+            var nodes = 0;
+            while (types.Count != 0)
+            {
+                if (++nodes > maximumTypeNodes)
+                    throw new InvalidOperationException(
+                        $"Open generic dependency expansion exceeded {maximumTypeNodes} type nodes for template {template}. Check its declared dependencies.");
+                var type = types.Pop();
+                if (type.HasElementType)
+                    types.Push(type.GetElementType());
+                else if (type.IsGenericType)
+                    foreach (var argument in type.GetGenericArguments())
+                        types.Push(argument);
+            }
+        }
+
         /// <summary>Looks up the nearest factory for the key without activating it.</summary>
         public bool TryGetFactory<T, TLifetime>(ServiceKey<T, TLifetime> key, out ServiceFactory<T, TLifetime> factory)
             where TLifetime : Transient

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Xunit;
 
 namespace Xania.IoC.RuntimeTests;
@@ -7,6 +8,7 @@ public class OpenGenericTests
 {
     private static readonly OpenGenericKey<Scoped> Stores = new(typeof(Store<>));
     private static readonly OpenGenericKey<Scoped> ScopedRepositories = new(typeof(Repository<>));
+    private static readonly OpenGenericKey<Scoped> Nodes = new(typeof(Node<>));
 
     [Fact]
     public void ExplicitClosedSingletonsAreStillSeparateAndApplicationOwned()
@@ -92,6 +94,81 @@ public class OpenGenericTests
         Assert.Equal(DependencyDiagnosticKind.MissingDependency, diagnostic.Kind);
         Assert.Equal(typeof(Store<int>), diagnostic.Path[2].Key.ServiceType);
         Assert.Empty(registry.Register(Stores, typeof(StoreTemplate<>)).Validate());
+    }
+
+    [Fact]
+    public void ExpandingOpenGenericDependenciesFailAndLeaveScopeUsable()
+    {
+        var root = Nodes.Close<Node<int>>();
+        var consumer = new ServiceKey<string, Transient>();
+        var registry = ServiceRegistry.Empty.Register(Nodes, typeof(ExpandingNodeTemplate<>))
+            .Register(consumer.Bind(root, node => node.Leaf));
+
+        var validation = Assert.Throws<InvalidOperationException>(() => registry.Validate());
+        Assert.Contains("Open generic dependency expansion", validation.Message);
+        Assert.Contains(nameof(ExpandingNodeTemplate<int>), validation.Message);
+
+        using var application = new LifetimeHost().CreateApplication();
+        using var scope = application.CreateScope();
+        var resolution = Assert.Throws<InvalidOperationException>(() => scope.Resolve(registry, root));
+        Assert.Contains("Open generic dependency expansion", resolution.Message);
+        Assert.Contains(nameof(ExpandingNodeTemplate<int>), resolution.Message);
+        Assert.Equal("terminal", scope.Resolve(registry.Override(Nodes, typeof(FiniteNodeTemplate<>)), root).Leaf);
+    }
+
+    [Fact]
+    public void FiniteOpenGenericDependenciesMayReachDifferentClosuresOfTheSameFamily()
+    {
+        var root = Nodes.Close<Node<int>>();
+        var consumer = new ServiceKey<string, Transient>();
+        var registry = ServiceRegistry.Empty.Register(Nodes, typeof(FiniteNodeTemplate<>))
+            .Register(consumer.Bind(root, node => node.Leaf));
+        Assert.Empty(registry.Validate());
+
+        using var application = new LifetimeHost().CreateApplication();
+        using var scope = application.CreateScope();
+        var node = scope.Resolve(registry, root);
+        Assert.Equal("terminal", node.Leaf);
+        Assert.Same(node, scope.Resolve(registry, root));
+        Assert.Equal("terminal", scope.Resolve(registry, Nodes.Close<Node<string>>()).Leaf);
+    }
+
+    [Fact]
+    public void RepeatingAnExactOpenGenericClosureRemainsACycle()
+    {
+        var root = Nodes.Close<Node<int>>();
+        var consumer = new ServiceKey<string, Transient>();
+        var registry = ServiceRegistry.Empty.Register(Nodes, typeof(CircularNodeTemplate<>))
+            .Register(consumer.Bind(root, node => node.Leaf));
+        var diagnostic = Assert.Single(registry.Validate());
+        Assert.Equal(DependencyDiagnosticKind.Cycle, diagnostic.Kind);
+
+        using var application = new LifetimeHost().CreateApplication();
+        using var scope = application.CreateScope();
+        Assert.Contains("circular scoped dependency",
+            Assert.Throws<InvalidOperationException>(() => scope.Resolve(registry, root)).Message);
+    }
+
+    public sealed record Node<T>(string Leaf);
+
+    public sealed class ExpandingNodeTemplate<T> : IOpenGenericFactory<Node<T>, Scoped>
+    {
+        public ServiceFactory<Node<T>, Scoped> Bind(ServiceKey<Node<T>, Scoped> key) =>
+            key.Bind(Nodes.Close<Node<List<T>>>(), child => new Node<T>(child.Leaf));
+    }
+
+    public sealed class FiniteNodeTemplate<T> : IOpenGenericFactory<Node<T>, Scoped>
+    {
+        public ServiceFactory<Node<T>, Scoped> Bind(ServiceKey<Node<T>, Scoped> key) =>
+            typeof(T) == typeof(string)
+                ? key.Bind(() => new Node<T>("terminal"))
+                : key.Bind(Nodes.Close<Node<string>>(), child => new Node<T>(child.Leaf));
+    }
+
+    public sealed class CircularNodeTemplate<T> : IOpenGenericFactory<Node<T>, Scoped>
+    {
+        public ServiceFactory<Node<T>, Scoped> Bind(ServiceKey<Node<T>, Scoped> key) =>
+            key.Bind(Nodes.Close<Node<T>>(), child => new Node<T>(child.Leaf));
     }
 
     public sealed record Store<T>(string Source);

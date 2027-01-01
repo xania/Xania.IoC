@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -194,6 +195,7 @@ namespace Xania.IoC
 
                 try
                 {
+                    registration.GuardOpenGenericExpansion(key.ServiceType, activating.Select(value => value.Registration));
                     object instance = registration.GetFactory(key).Activate(new ScopeResolver<TLifetime>(this, layer));
                     instances.Add(identity, instance);
                     if (instance is IDisposable disposable &&
