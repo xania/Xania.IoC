@@ -70,11 +70,12 @@ public class CompositionTests
                     resolver.GetService(typeof(string));
                     resolver.CreateApplication();
                     resolver.CreateScope();
+                    resolver.ResolveOwned(default, new ServiceKey<string, Transient>());
                 }
             }
             """);
 
-        Assert.Equal(["CS0411", "CS1061", "CS1061", "CS1061"], errors.Select(e => e.Id));
+        Assert.Equal(["CS0411", "CS1061", "CS1061", "CS1061", "CS1061"], errors.Select(e => e.Id));
     }
 
     [Theory]
@@ -136,6 +137,10 @@ public class CompositionTests
                 {
                     using var application = host.CreateApplication();
                     using var scope = application.CreateScope();
+                    var key = new ServiceKey<string, Transient>();
+                    var layer = ServiceRegistry.Empty.Register(key.Bind(() => "value"));
+                    using var applicationValue = application.ResolveOwned(layer, key);
+                    using var scopedValue = scope.ResolveOwned(layer, key);
                 }
             }
             """));

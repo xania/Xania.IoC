@@ -1,0 +1,111 @@
+using System;
+using Xunit;
+
+namespace Xania.IoC.RuntimeTests;
+
+public class TransientLifetimeTests
+{
+    [Fact]
+    public void EachResolutionUsesTheRequestingLayerAndCreatesFreshTransients()
+    {
+        var singleton = new ServiceKey<string, Singleton>();
+        var leaf = new ServiceKey<object, Transient>();
+        var root = new ServiceKey<Tuple<object, object>, Transient>();
+        var parent = ServiceRegistry.Empty
+            .Register(singleton.Bind(() => "parent"))
+            .Register(leaf.Bind(() => new object()))
+            .Register(root.Bind(leaf, leaf, Tuple.Create));
+        var child = parent
+            .Override(leaf, leaf.Bind(singleton, name => new Tuple<string>(name)))
+            .Override(singleton, singleton.Bind(() => "child"));
+
+        using IApplicationLifetime application = new LifetimeHost().CreateApplication();
+        using var first = application.ResolveOwned(child, root);
+        using var second = application.ResolveOwned(child, root);
+
+        Assert.NotSame(first.Value, second.Value);
+        Assert.Equal("child", Assert.IsType<Tuple<string>>(first.Value.Item1).Item1);
+        Assert.NotSame(first.Value.Item1, first.Value.Item2);
+        Assert.NotSame(first.Value.Item1, second.Value.Item1);
+    }
+
+    [Fact]
+    public void ScopedDependenciesRequireAnActiveScope()
+    {
+        var scoped = new ServiceKey<object, Scoped>();
+        var transient = new ServiceKey<object, Transient>();
+        var layer = ServiceRegistry.Empty.Register(scoped.Bind(() => new object()))
+            .Register(transient.Bind(scoped, value => value));
+        var child = layer.Override(scoped, scoped.Bind(() => new object()));
+
+        using var application = new LifetimeHost().CreateApplication();
+        Assert.Throws<InvalidOperationException>(() => application.ResolveOwned(child, transient));
+        using var scope = application.CreateScope();
+        using (var result = scope.ResolveOwned(child, transient))
+        {
+            Assert.Same(scope.Resolve(child, scoped), result.Value);
+            Assert.NotSame(scope.Resolve(layer, scoped), result.Value);
+        }
+        scope.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => scope.ResolveOwned(child, transient));
+    }
+
+    [Fact]
+    public void WrapperDisposesOwnedTransientsOnceAndLeavesBorrowedAliasesAlone()
+    {
+        var singleton = new ServiceKey<Resource, Singleton>();
+        var scoped = new ServiceKey<Resource, Scoped>();
+        var singletonAlias = new ServiceKey<Resource, Transient>();
+        var scopedAlias = new ServiceKey<Resource, Transient>();
+        var leaf = new ServiceKey<Resource, Transient>();
+        var leafAlias = new ServiceKey<Resource, Transient>();
+        var borrowed = new ServiceKey<(Resource Singleton, Resource Scoped), Transient>();
+        var root = new ServiceKey<(Resource Owned, Resource Singleton, Resource Scoped), Transient>();
+        var layer = ServiceRegistry.Empty
+            .Register(singleton.Bind(() => new Resource()))
+            .Register(scoped.Bind(() => new Resource()))
+            .Register(singletonAlias.Bind(singleton, resource => resource))
+            .Register(scopedAlias.Bind(scoped, resource => resource))
+            .Register(leaf.Bind(() => new Resource()))
+            .Register(leafAlias.Bind(leaf, resource => resource))
+            .Register(borrowed.Bind(singletonAlias, scopedAlias, (one, two) => (one, two)))
+            .Register(root.Bind(leafAlias, borrowed, (owned, pair) => (owned, pair.Singleton, pair.Scoped)));
+
+        using var application = new LifetimeHost().CreateApplication();
+        using var scope = application.CreateScope();
+        var result = scope.ResolveOwned(layer, root);
+        var (owned, singletonResource, scopedResource) = result.Value;
+        result.Dispose();
+        result.Dispose();
+
+        Assert.Equal(1, owned.DisposeCount);
+        Assert.Equal(0, singletonResource.DisposeCount);
+        Assert.Equal(0, scopedResource.DisposeCount);
+        scope.Dispose();
+        application.Dispose();
+        Assert.Equal(1, singletonResource.DisposeCount);
+        Assert.Equal(1, scopedResource.DisposeCount);
+    }
+
+    [Fact]
+    public void FailedActivationReleasesAlreadyCreatedTransients()
+    {
+        var leaf = new ServiceKey<Resource, Transient>();
+        var root = new ServiceKey<object, Transient>();
+        var resource = new Resource();
+        var failure = new InvalidOperationException("Activation failed.");
+        var layer = ServiceRegistry.Empty.Register(leaf.Bind(() => resource))
+            .Register(root.Bind(leaf, _ => throw failure));
+
+        using var application = new LifetimeHost().CreateApplication();
+        Assert.Same(failure, Assert.Throws<InvalidOperationException>(() => application.ResolveOwned(layer, root)));
+        Assert.Equal(1, resource.DisposeCount);
+    }
+
+    private sealed class Resource : IDisposable
+    {
+        public int DisposeCount { get; private set; }
+
+        public void Dispose() => DisposeCount++;
+    }
+}

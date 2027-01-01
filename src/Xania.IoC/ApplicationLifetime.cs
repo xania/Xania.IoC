@@ -17,6 +17,34 @@ namespace Xania.IoC
         /// <summary>Resolves a singleton using the nearest registration visible from the layer.</summary>
         public T Resolve<T>(ServiceRegistry layer, ServiceKey<T, Singleton> key) => ResolveSingleton(layer, key);
 
+        public Owned<T> ResolveOwned<T>(ServiceRegistry layer, ServiceKey<T, Transient> key) =>
+            ResolveOwned(layer, key, null);
+
+        private Owned<T> ResolveOwned<T>(ServiceRegistry layer, ServiceKey<T, Transient> key, ScopeLifetime scope)
+        {
+            ThrowIfDisposed();
+            if (layer == null) throw new ArgumentNullException(nameof(layer));
+
+            var disposables = new List<IDisposable>();
+            var resolver = new TransientResolver(this, scope, layer, disposables);
+            try
+            {
+                return new Owned<T>(resolver.Resolve(key), disposables);
+            }
+            catch (Exception activationError)
+            {
+                try
+                {
+                    Owned<T>.DisposeResources(disposables);
+                }
+                catch (AggregateException disposalError)
+                {
+                    throw new AggregateException(activationError, disposalError).Flatten();
+                }
+                throw;
+            }
+        }
+
         private T ResolveSingleton<T, TLifetime>(ServiceRegistry layer, ServiceKey<T, TLifetime> key)
             where TLifetime : Transient
         {
@@ -102,6 +130,60 @@ namespace Xania.IoC
                 application.ResolveSingleton(layer, key);
         }
 
+        private sealed class TransientResolver : IResolver<Transient>
+        {
+            private readonly ApplicationLifetime application;
+            private readonly ScopeLifetime scope;
+            private readonly ServiceRegistry layer;
+            private readonly List<IDisposable> disposables;
+            private readonly HashSet<ServiceRegistry> activating = new HashSet<ServiceRegistry>();
+
+            public TransientResolver(ApplicationLifetime application, ScopeLifetime scope, ServiceRegistry layer,
+                List<IDisposable> disposables)
+            {
+                this.application = application;
+                this.scope = scope;
+                this.layer = layer;
+                this.disposables = disposables;
+            }
+
+            public T Resolve<T, TLifetime>(ServiceKey<T, TLifetime> key) where TLifetime : Transient
+            {
+                if (typeof(TLifetime) == typeof(Singleton))
+                    return application.ResolveSingleton(layer, key);
+
+                if (typeof(TLifetime) == typeof(Scoped))
+                {
+                    if (scope == null)
+                        throw new InvalidOperationException("Resolving a scoped dependency requires an active scope.");
+                    return scope.Resolve(layer, (ServiceKey<T, Scoped>)(object)key);
+                }
+
+                var registration = layer.FindRegistration(key, out var factory);
+                if (registration == null)
+                    throw new InvalidOperationException($"No transient registration was found for {key.ServiceType}.");
+                if (!activating.Add(registration))
+                    throw new InvalidOperationException($"A circular transient dependency was found for {key.ServiceType}.");
+
+                try
+                {
+                    // Keys are invariant. The lifetime dispatch above establishes the exact transient type.
+                    var transientFactory = (ServiceFactory<T, Transient>)(object)factory;
+                    var instance = transientFactory.Activate(this);
+                    if (instance is IDisposable disposable &&
+                        !application.OwnsDisposable(disposable) &&
+                        (scope == null || !scope.OwnsDisposable(disposable)) &&
+                        !disposables.Exists(value => ReferenceEquals(value, disposable)))
+                        disposables.Add(disposable);
+                    return instance;
+                }
+                finally
+                {
+                    activating.Remove(registration);
+                }
+            }
+        }
+
         private sealed class ScopeLifetime : IScopeLifetime
         {
             private readonly ApplicationLifetime application;
@@ -126,6 +208,12 @@ namespace Xania.IoC
             {
                 ThrowIfDisposed();
                 return application.Resolve(layer, key);
+            }
+
+            public Owned<T> ResolveOwned<T>(ServiceRegistry layer, ServiceKey<T, Transient> key)
+            {
+                ThrowIfDisposed();
+                return application.ResolveOwned(layer, key, this);
             }
 
             private T ResolveScoped<T, TLifetime>(ServiceRegistry layer, ServiceKey<T, TLifetime> key)
@@ -189,6 +277,9 @@ namespace Xania.IoC
             {
                 if (disposed) throw new ObjectDisposedException(nameof(ScopeLifetime));
             }
+
+            public bool OwnsDisposable(IDisposable instance) =>
+                disposables.Exists(value => ReferenceEquals(value, instance));
 
             private sealed class ScopeResolver<TLifetime> : IResolver<TLifetime> where TLifetime : Scoped
             {
