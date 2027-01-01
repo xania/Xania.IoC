@@ -117,6 +117,20 @@ public class OpenGenericTests
     }
 
     [Fact]
+    public void DoublingGenericTypeTreeFailsBeforeExpansionConsumesUnboundedResources()
+    {
+        var root = Nodes.Close<Node<int>>();
+        var consumer = new ServiceKey<string, Transient>();
+        var registry = ServiceRegistry.Empty.Register(Nodes, typeof(DoublingNodeTemplate<>))
+            .Register(consumer.Bind(root, node => node.Leaf));
+        Assert.Contains("type nodes", Assert.Throws<InvalidOperationException>(() => registry.Validate()).Message);
+
+        using var application = new LifetimeHost().CreateApplication();
+        using var scope = application.CreateScope();
+        Assert.Contains("type nodes", Assert.Throws<InvalidOperationException>(() => scope.Resolve(registry, root)).Message);
+    }
+
+    [Fact]
     public void FiniteOpenGenericDependenciesMayReachDifferentClosuresOfTheSameFamily()
     {
         var root = Nodes.Close<Node<int>>();
@@ -155,6 +169,12 @@ public class OpenGenericTests
     {
         public ServiceFactory<Node<T>, Scoped> Bind(ServiceKey<Node<T>, Scoped> key) =>
             key.Bind(Nodes.Close<Node<List<T>>>(), child => new Node<T>(child.Leaf));
+    }
+
+    public sealed class DoublingNodeTemplate<T> : IOpenGenericFactory<Node<T>, Scoped>
+    {
+        public ServiceFactory<Node<T>, Scoped> Bind(ServiceKey<Node<T>, Scoped> key) =>
+            key.Bind(Nodes.Close<Node<Tuple<T, T>>>(), child => new Node<T>(child.Leaf));
     }
 
     public sealed class FiniteNodeTemplate<T> : IOpenGenericFactory<Node<T>, Scoped>
