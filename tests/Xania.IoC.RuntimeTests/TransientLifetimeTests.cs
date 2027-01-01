@@ -90,6 +90,49 @@ public class TransientLifetimeTests
     }
 
     [Fact]
+    public void BoxedDisposableStructAliasesRemainOwnedByTheirSourceLifetimes()
+    {
+        var singleton = new ServiceKey<StructResource, Singleton>();
+        var scoped = new ServiceKey<StructResource, Scoped>();
+        var singletonAlias = new ServiceKey<IDisposable, Transient>();
+        var scopedAlias = new ServiceKey<object, Transient>();
+        var singletonCounter = new Resource();
+        var scopedCounter = new Resource();
+        var layer = ServiceRegistry.Empty
+            .Register(singleton.Bind(() => new StructResource(singletonCounter)))
+            .Register(scoped.Bind(() => new StructResource(scopedCounter)))
+            .Register(singletonAlias.Bind(singleton, value => value))
+            .Register(scopedAlias.Bind(scoped, value => value));
+
+        using var application = new LifetimeHost().CreateApplication();
+        using var scope = application.CreateScope();
+        Assert.Throws<InvalidOperationException>(() => scope.ResolveOwned(layer, singletonAlias));
+        Assert.Throws<InvalidOperationException>(() => scope.ResolveOwned(layer, scopedAlias));
+        Assert.Equal(0, singletonCounter.DisposeCount);
+        Assert.Equal(0, scopedCounter.DisposeCount);
+
+        scope.Dispose();
+        scope.Dispose();
+        application.Dispose();
+        application.Dispose();
+        Assert.Equal(1, singletonCounter.DisposeCount);
+        Assert.Equal(1, scopedCounter.DisposeCount);
+    }
+
+    [Fact]
+    public void DisposableStructTransientIsRejectedBeforeItsFactoryRuns()
+    {
+        var leaf = new ServiceKey<StructResource, Transient>();
+        var alias = new ServiceKey<object, Transient>();
+        var layer = ServiceRegistry.Empty
+            .Register(leaf.Bind(() => throw new Exception("The struct factory should not run.")))
+            .Register(alias.Bind(leaf, value => value));
+
+        using var application = new LifetimeHost().CreateApplication();
+        Assert.Throws<InvalidOperationException>(() => application.ResolveOwned(layer, alias));
+    }
+
+    [Fact]
     public async Task PreviouslyResolvedAliasRemainsBorrowedDuringOtherSingletonActivation()
     {
         using var application = new LifetimeHost().CreateApplication();
@@ -141,6 +184,11 @@ public class TransientLifetimeTests
         using var application = new LifetimeHost().CreateApplication();
         Assert.Same(failure, Assert.Throws<InvalidOperationException>(() => application.ResolveOwned(layer, root)));
         Assert.Equal(1, resource.DisposeCount);
+    }
+
+    private readonly struct StructResource(Resource counter) : IDisposable
+    {
+        public void Dispose() => counter.Dispose();
     }
 
     private sealed class Resource : IDisposable

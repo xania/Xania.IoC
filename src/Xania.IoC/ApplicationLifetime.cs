@@ -216,6 +216,9 @@ namespace Xania.IoC
                 var registration = layer.FindRegistration(key, out var factory);
                 if (registration == null)
                     throw new InvalidOperationException($"No transient registration was found for {key.ServiceType}.");
+                var resultType = Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T);
+                if (resultType.IsValueType && typeof(IDisposable).IsAssignableFrom(resultType))
+                    throw new InvalidOperationException("Disposable transient results must be reference types.");
                 if (!activating.Add(registration))
                     throw new InvalidOperationException($"A circular transient dependency was found for {key.ServiceType}.");
 
@@ -224,11 +227,17 @@ namespace Xania.IoC
                     // Keys are invariant. The lifetime dispatch above establishes the exact transient type.
                     var transientFactory = (ServiceFactory<T, Transient>)(object)factory;
                     var instance = transientFactory.Activate(this);
-                    if (instance is IDisposable disposable &&
-                        !application.OwnsDisposable(disposable) &&
-                        (scope == null || !scope.OwnsDisposable(disposable)) &&
-                        !disposables.Exists(value => ReferenceEquals(value, disposable)))
-                        disposables.Add(disposable);
+                    if (instance is IDisposable disposable)
+                    {
+                        // Boxing a copied value cannot establish who owns the underlying resource.
+                        if (disposable.GetType().IsValueType)
+                            throw new InvalidOperationException("Disposable transient results must be reference types.");
+
+                        if (!application.OwnsDisposable(disposable) &&
+                            (scope == null || !scope.OwnsDisposable(disposable)) &&
+                            !disposables.Exists(value => ReferenceEquals(value, disposable)))
+                            disposables.Add(disposable);
+                    }
                     return instance;
                 }
                 finally

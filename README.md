@@ -52,7 +52,11 @@ Dispose the wrapper before disposing any scope or application it borrows
 from. The wrapper disposes the transient resources in reverse activation
 order. The scope and application retain ownership of their own resources.
 Transient factories should create a new instance each time and transfer
-ownership of any disposable they create and return to the caller.
+ownership of disposable reference types they create and return. Transient
+resolution rejects disposable structs, including structs returned as
+`object` or through an interface, because copying and boxing can hide
+aliases to the same resource. To transfer ownership of a newly created
+disposable struct, store it in a disposable reference type that owns it.
 
 ## Build and test
 
