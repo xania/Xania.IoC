@@ -36,6 +36,28 @@ It does not grant an untyped resolver or change the lifetime checks.
 Factory delegates receive only the declared values. Anything captured from
 outside a factory is beyond these checks.
 
+## Transient resolution
+
+Call `ResolveOwned(layer, key)` on the application or an active scope and
+read the instance through `Value`. Each call activates a fresh transient
+graph using the requesting layer. If the graph needs a scoped dependency,
+resolve it through a scope.
+
+```csharp
+using var owned = scope.ResolveOwned(layer, transientKey);
+var service = owned.Value;
+```
+
+Dispose the wrapper before disposing any scope or application it borrows
+from. The wrapper disposes the transient resources in reverse activation
+order. The scope and application retain ownership of their own resources.
+Transient factories should create a new instance each time and transfer
+ownership of disposable reference types they create and return. Transient
+resolution rejects disposable structs, including structs returned as
+`object` or through an interface, because copying and boxing can hide
+aliases to the same resource. To transfer ownership of a newly created
+disposable struct, store it in a disposable reference type that owns it.
+
 ## Open generic registrations
 
 An open key identifies a family of services with one lifetime. Only scoped or transient open registrations are supported; explicitly closed singleton services use the regular typed registration. Implement

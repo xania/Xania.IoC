@@ -163,6 +163,38 @@ public class OpenGenericTests
             Assert.Throws<InvalidOperationException>(() => scope.Resolve(registry, root)).Message);
     }
 
+    private static readonly OpenGenericKey<Transient> TransientNodes = new(typeof(Node<>));
+
+    [Fact]
+    public void TransientResolutionDistinguishesFiniteClosuresAndBoundsGrowth()
+    {
+        var key = TransientNodes.Close<Node<int>>();
+        var registry = ServiceRegistry.Empty.Register(TransientNodes, typeof(FiniteTransientNodeTemplate<>));
+        using var application = new LifetimeHost().CreateApplication();
+        using var first = application.ResolveOwned(registry, key);
+        using var second = application.ResolveOwned(registry, key);
+        Assert.Equal("terminal", first.Value.Leaf);
+        Assert.NotSame(first.Value, second.Value);
+        var expanding = registry.Override(TransientNodes, typeof(ExpandingTransientNodeTemplate<>));
+        Assert.Contains("Open generic dependency expansion", Assert.Throws<InvalidOperationException>(() => application.ResolveOwned(expanding, key)).Message);
+        using var recovered = application.ResolveOwned(registry, key);
+        Assert.Equal("terminal", recovered.Value.Leaf);
+    }
+
+    public sealed class FiniteTransientNodeTemplate<T> : IOpenGenericFactory<Node<T>, Transient>
+    {
+        public ServiceFactory<Node<T>, Transient> Bind(ServiceKey<Node<T>, Transient> key) =>
+            typeof(T) == typeof(string)
+                ? key.Bind(() => new Node<T>("terminal"))
+                : key.Bind(TransientNodes.Close<Node<string>>(), child => new Node<T>(child.Leaf));
+    }
+
+    public sealed class ExpandingTransientNodeTemplate<T> : IOpenGenericFactory<Node<T>, Transient>
+    {
+        public ServiceFactory<Node<T>, Transient> Bind(ServiceKey<Node<T>, Transient> key) =>
+            key.Bind(TransientNodes.Close<Node<List<T>>>(), child => new Node<T>(child.Leaf));
+    }
+
     public sealed record Node<T>(string Leaf);
 
     public sealed class ExpandingNodeTemplate<T> : IOpenGenericFactory<Node<T>, Scoped>

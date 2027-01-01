@@ -11,6 +11,8 @@ namespace Xania.IoC
     public interface IApplicationLifetime : IDisposable
     {
         IScopeLifetime CreateScope();
+
+        Owned<T> ResolveOwned<T>(ServiceRegistry layer, ServiceKey<T, Transient> key);
     }
 
     /// <summary>Owns scoped instances across the registration layers used for resolution.</summary>
@@ -22,5 +24,7 @@ namespace Xania.IoC
         T Resolve<T>(ServiceRegistry layer, ServiceKey<T, Scoped> key);
 
         T Resolve<T>(ServiceRegistry layer, ServiceKey<T, Singleton> key);
+
+        Owned<T> ResolveOwned<T>(ServiceRegistry layer, ServiceKey<T, Transient> key);
     }
 }
