@@ -36,21 +36,33 @@ It does not grant an untyped resolver or change the lifetime checks.
 Factory delegates receive only the declared values. Anything captured from
 outside a factory is beyond these checks.
 
-## Transient resolution
+## Resolution and disposal
 
-Call `ResolveOwned(layer, key)` on the application or an active scope and
+Await `Resolve`, `Initialize`, or `ResolveOwned`. Resolution returns a
+`ValueTask` and can complete immediately when every factory completes
+synchronously. Use `BindAsync` for factories returning `ValueTask<T>`. Both
+binding methods can participate in the same dependency graph.
+
+Await `ResolveOwned(layer, key)` on the application or an active scope and
 read the instance through `Value`. Each call activates a fresh transient
 graph using the requesting layer. If the graph needs a scoped dependency,
 resolve it through a scope.
 
 ```csharp
-using var owned = scope.ResolveOwned(layer, transientKey);
+await using var owned = await scope.ResolveOwned(layer, transientKey);
 var service = owned.Value;
 ```
 
-Dispose the wrapper before disposing any scope or application it borrows
-from. The wrapper disposes the transient resources in reverse activation
-order. The scope and application retain ownership of their own resources.
+The wrapper owns only the transient resources created during its resolution.
+The scope and application retain ownership of their own resources. Each owner
+disposes its resources once, with no guaranteed disposal order. A component's
+cleanup must be idempotent and must work even if its dependencies have already
+been disposed.
+
+Use `DisposeAsync` or `await using` to prefer asynchronous cleanup where available.
+`Dispose` rejects owners with async-only resources before starting cleanup, so
+the caller can retry with `DisposeAsync`. Serialize scope and wrapper operations
+through completion of any await. Repeated disposal calls are no-ops.
 Transient factories should create a new instance each time and transfer
 ownership of disposable reference types they create and return. Transient
 resolution rejects disposable structs, including structs returned as

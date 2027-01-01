@@ -1,3 +1,4 @@
+using System.Threading.Tasks;
 using System;
 using System.Collections.Generic;
 using Xunit;
@@ -11,7 +12,7 @@ public class OpenGenericTests
     private static readonly OpenGenericKey<Scoped> Nodes = new(typeof(Node<>));
 
     [Fact]
-    public void ExplicitClosedSingletonsAreStillSeparateAndApplicationOwned()
+    public async Task ExplicitClosedSingletonsAreStillSeparateAndApplicationOwned()
     {
         var textKey = new ServiceKey<Store<string>, Singleton>();
         var numberKey = new ServiceKey<Store<int>, Singleton>();
@@ -19,12 +20,12 @@ public class OpenGenericTests
             .Register(numberKey.Bind(() => new Store<int>("number")));
         using var application = new LifetimeHost().CreateApplication();
         using var other = new LifetimeHost().CreateApplication();
-        var text = application.Resolve(root, textKey);
-        var number = application.Resolve(root, numberKey);
-        Assert.Same(text, application.Resolve(root, textKey));
-        Assert.Same(number, application.Resolve(root, numberKey));
+        var text = await application.Resolve(root, textKey);
+        var number = await application.Resolve(root, numberKey);
+        Assert.Same(text, await application.Resolve(root, textKey));
+        Assert.Same(number, await application.Resolve(root, numberKey));
         Assert.NotSame(text, number);
-        Assert.NotSame(text, other.Resolve(root, textKey));
+        Assert.NotSame(text, await other.Resolve(root, textKey));
     }
 
     [Fact]
@@ -39,7 +40,7 @@ public class OpenGenericTests
     }
 
     [Fact]
-    public void ClosedScopedServicesAreOwnedByTheirRequestingLayerAndScope()
+    public async Task ClosedScopedServicesAreOwnedByTheirRequestingLayerAndScope()
     {
         var root = ServiceRegistry.Empty.Register(Stores, typeof(StoreTemplate<>))
             .Register(ScopedRepositories, typeof(ScopedRepositoryTemplate<>));
@@ -48,36 +49,34 @@ public class OpenGenericTests
         using var scope = application.CreateScope();
         using var other = scope.CreateScope();
 
-        var text = scope.Resolve(child, ScopedRepositories.Close<Repository<string>>());
-        var number = scope.Resolve(child, ScopedRepositories.Close<Repository<int>>());
+        var text = await scope.Resolve(child, ScopedRepositories.Close<Repository<string>>());
+        var number = await scope.Resolve(child, ScopedRepositories.Close<Repository<int>>());
         Assert.NotSame(text, number);
-        Assert.Same(text, scope.Resolve(child, ScopedRepositories.Close<Repository<string>>()));
-        Assert.Same(number, scope.Resolve(child, ScopedRepositories.Close<Repository<int>>()));
+        Assert.Same(text, await scope.Resolve(child, ScopedRepositories.Close<Repository<string>>()));
+        Assert.Same(number, await scope.Resolve(child, ScopedRepositories.Close<Repository<int>>()));
         Assert.Equal("child", text.Store.Source);
         Assert.Equal("child", number.Store.Source);
         var textKey = ScopedRepositories.Close<Repository<string>>();
-        Assert.Equal("root", scope.Resolve(root, textKey).Store.Source);
-        Assert.NotSame(text, other.Resolve(child, textKey));
+        Assert.Equal("root", (await scope.Resolve(root, textKey)).Store.Source);
+        Assert.NotSame(text, await other.Resolve(child, textKey));
     }
 
     [Fact]
-    public void UnsupportedClosuresIdentifyTheProblemAndLeaveOtherTypesResolvable()
+    public async Task UnsupportedClosuresIdentifyTheProblemAndLeaveOtherTypesResolvable()
     {
         var root = ServiceRegistry.Empty.Register(Stores, typeof(ReferenceStoreTemplate<>));
         using var application = new LifetimeHost().CreateApplication();
         using var scope = application.CreateScope();
-        var error = Assert.Throws<InvalidOperationException>(() =>
-            scope.Resolve(root, Stores.Close<Store<int>>()));
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(async () => await scope.Resolve(root, Stores.Close<Store<int>>()));
         Assert.Contains("generic constraints", error.Message);
         Assert.Contains(typeof(Store<int>).ToString(), error.Message);
         Assert.Contains(typeof(ReferenceStoreTemplate<>).ToString(), error.Message);
 
         var wrongTemplate = root.Override(Stores, typeof(ScopedRepositoryTemplate<>));
-        Assert.Contains("must implement", Assert.Throws<InvalidOperationException>(() =>
-            scope.Resolve(wrongTemplate, Stores.Close<Store<string>>())).Message);
+        Assert.Contains("must implement", (await Assert.ThrowsAsync<InvalidOperationException>(async () => await scope.Resolve(wrongTemplate, Stores.Close<Store<string>>()))).Message);
         Assert.Contains("constructed type", Assert.Throws<ArgumentException>(() =>
             Stores.Close<Repository<int>>()).Message);
-        Assert.Equal("root", scope.Resolve(root, Stores.Close<Store<string>>()).Source);
+        Assert.Equal("root", (await scope.Resolve(root, Stores.Close<Store<string>>())).Source);
     }
 
     [Fact]
@@ -97,7 +96,7 @@ public class OpenGenericTests
     }
 
     [Fact]
-    public void ExpandingOpenGenericDependenciesFailAndLeaveScopeUsable()
+    public async Task ExpandingOpenGenericDependenciesFailAndLeaveScopeUsable()
     {
         var root = Nodes.Close<Node<int>>();
         var consumer = new ServiceKey<string, Transient>();
@@ -110,14 +109,14 @@ public class OpenGenericTests
 
         using var application = new LifetimeHost().CreateApplication();
         using var scope = application.CreateScope();
-        var resolution = Assert.Throws<InvalidOperationException>(() => scope.Resolve(registry, root));
+        var resolution = await Assert.ThrowsAsync<InvalidOperationException>(async () => await scope.Resolve(registry, root));
         Assert.Contains("Open generic dependency expansion", resolution.Message);
         Assert.Contains(nameof(ExpandingNodeTemplate<int>), resolution.Message);
-        Assert.Equal("terminal", scope.Resolve(registry.Override(Nodes, typeof(FiniteNodeTemplate<>)), root).Leaf);
+        Assert.Equal("terminal", (await scope.Resolve(registry.Override(Nodes, typeof(FiniteNodeTemplate<>)), root)).Leaf);
     }
 
     [Fact]
-    public void DoublingGenericTypeTreeFailsBeforeExpansionConsumesUnboundedResources()
+    public async Task DoublingGenericTypeTreeFailsBeforeExpansionConsumesUnboundedResources()
     {
         var root = Nodes.Close<Node<int>>();
         var consumer = new ServiceKey<string, Transient>();
@@ -127,11 +126,11 @@ public class OpenGenericTests
 
         using var application = new LifetimeHost().CreateApplication();
         using var scope = application.CreateScope();
-        Assert.Contains("type nodes", Assert.Throws<InvalidOperationException>(() => scope.Resolve(registry, root)).Message);
+        Assert.Contains("type nodes", (await Assert.ThrowsAsync<InvalidOperationException>(async () => await scope.Resolve(registry, root))).Message);
     }
 
     [Fact]
-    public void FiniteOpenGenericDependenciesMayReachDifferentClosuresOfTheSameFamily()
+    public async Task FiniteOpenGenericDependenciesMayReachDifferentClosuresOfTheSameFamily()
     {
         var root = Nodes.Close<Node<int>>();
         var consumer = new ServiceKey<string, Transient>();
@@ -141,14 +140,14 @@ public class OpenGenericTests
 
         using var application = new LifetimeHost().CreateApplication();
         using var scope = application.CreateScope();
-        var node = scope.Resolve(registry, root);
+        var node = await scope.Resolve(registry, root);
         Assert.Equal("terminal", node.Leaf);
-        Assert.Same(node, scope.Resolve(registry, root));
-        Assert.Equal("terminal", scope.Resolve(registry, Nodes.Close<Node<string>>()).Leaf);
+        Assert.Same(node, await scope.Resolve(registry, root));
+        Assert.Equal("terminal", (await scope.Resolve(registry, Nodes.Close<Node<string>>())).Leaf);
     }
 
     [Fact]
-    public void RepeatingAnExactOpenGenericClosureRemainsACycle()
+    public async Task RepeatingAnExactOpenGenericClosureRemainsACycle()
     {
         var root = Nodes.Close<Node<int>>();
         var consumer = new ServiceKey<string, Transient>();
@@ -160,24 +159,24 @@ public class OpenGenericTests
         using var application = new LifetimeHost().CreateApplication();
         using var scope = application.CreateScope();
         Assert.Contains("circular scoped dependency",
-            Assert.Throws<InvalidOperationException>(() => scope.Resolve(registry, root)).Message);
+            (await Assert.ThrowsAsync<InvalidOperationException>(async () => await scope.Resolve(registry, root))).Message);
     }
 
     private static readonly OpenGenericKey<Transient> TransientNodes = new(typeof(Node<>));
 
     [Fact]
-    public void TransientResolutionDistinguishesFiniteClosuresAndBoundsGrowth()
+    public async Task TransientResolutionDistinguishesFiniteClosuresAndBoundsGrowth()
     {
         var key = TransientNodes.Close<Node<int>>();
         var registry = ServiceRegistry.Empty.Register(TransientNodes, typeof(FiniteTransientNodeTemplate<>));
         using var application = new LifetimeHost().CreateApplication();
-        using var first = application.ResolveOwned(registry, key);
-        using var second = application.ResolveOwned(registry, key);
+        using var first = await application.ResolveOwned(registry, key);
+        using var second = await application.ResolveOwned(registry, key);
         Assert.Equal("terminal", first.Value.Leaf);
         Assert.NotSame(first.Value, second.Value);
         var expanding = registry.Override(TransientNodes, typeof(ExpandingTransientNodeTemplate<>));
-        Assert.Contains("Open generic dependency expansion", Assert.Throws<InvalidOperationException>(() => application.ResolveOwned(expanding, key)).Message);
-        using var recovered = application.ResolveOwned(registry, key);
+        Assert.Contains("Open generic dependency expansion", (await Assert.ThrowsAsync<InvalidOperationException>(async () => await application.ResolveOwned(expanding, key))).Message);
+        using var recovered = await application.ResolveOwned(registry, key);
         Assert.Equal("terminal", recovered.Value.Leaf);
     }
 

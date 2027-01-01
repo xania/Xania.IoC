@@ -1,3 +1,4 @@
+using System.Threading.Tasks;
 using System;
 using Xunit;
 
@@ -8,7 +9,7 @@ public class ScopeLifetimeTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void InheritedScopedFactoryUsesTheRequestingLayerRegardlessOfLookupOrder(bool reverse)
+    public async Task InheritedScopedFactoryUsesTheRequestingLayerRegardlessOfLookupOrder(bool reverse)
     {
         var dependency = new ServiceKey<string, Scoped>();
         var service = new ServiceKey<ScopedService, Scoped>();
@@ -22,19 +23,19 @@ public class ScopeLifetimeTests
 
         using var application = new LifetimeHost().CreateApplication();
         using var scope = application.CreateScope();
-        var first = scope.Resolve(firstLayer, service);
-        var second = scope.Resolve(secondLayer, service);
+        var first = await scope.Resolve(firstLayer, service);
+        var second = await scope.Resolve(secondLayer, service);
 
         Assert.Equal(reverse ? "right" : "left", first.Value);
         Assert.Equal(reverse ? "left" : "right", second.Value);
         Assert.NotSame(first, second);
-        Assert.Same(first, scope.Resolve(firstLayer, service));
-        Assert.Same(second, scope.Resolve(secondLayer, service));
-        Assert.Equal("root", scope.Resolve(root, service).Value);
+        Assert.Same(first, await scope.Resolve(firstLayer, service));
+        Assert.Same(second, await scope.Resolve(secondLayer, service));
+        Assert.Equal("root", (await scope.Resolve(root, service)).Value);
     }
 
     [Fact]
-    public void NestedScopeOwnsFreshInstancesAndSharesApplicationSingletons()
+    public async Task NestedScopeOwnsFreshInstancesAndSharesApplicationSingletons()
     {
         var singleton = new ServiceKey<ScopedService, Singleton>();
         var scoped = new ServiceKey<ScopedService, Scoped>();
@@ -46,16 +47,16 @@ public class ScopeLifetimeTests
         using var application = new LifetimeHost().CreateApplication();
         using var outer = application.CreateScope();
         using var inner = outer.CreateScope();
-        var outerInstance = outer.Resolve(root, scoped);
-        var innerInstance = inner.Resolve(root, scoped);
-        var overriddenInstance = inner.Resolve(child, scoped);
+        var outerInstance = await outer.Resolve(root, scoped);
+        var innerInstance = await inner.Resolve(root, scoped);
+        var overriddenInstance = await inner.Resolve(child, scoped);
 
         Assert.NotSame(outerInstance, innerInstance);
         Assert.NotSame(innerInstance, overriddenInstance);
-        Assert.Same(innerInstance, inner.Resolve(root, scoped));
-        Assert.Same(overriddenInstance, inner.Resolve(child, scoped));
-        Assert.Same(applicationService, outer.Resolve(root, singleton));
-        Assert.Same(applicationService, inner.Resolve(child, singleton));
+        Assert.Same(innerInstance, await inner.Resolve(root, scoped));
+        Assert.Same(overriddenInstance, await inner.Resolve(child, scoped));
+        Assert.Same(applicationService, await outer.Resolve(root, singleton));
+        Assert.Same(applicationService, await inner.Resolve(child, singleton));
 
         inner.Dispose();
         inner.Dispose();
@@ -63,8 +64,8 @@ public class ScopeLifetimeTests
         Assert.Equal(1, innerInstance.DisposeCount);
         Assert.Equal(1, overriddenInstance.DisposeCount);
         Assert.Equal(0, outerInstance.DisposeCount);
-        Assert.Same(outerInstance, outer.Resolve(root, scoped));
-        Assert.Throws<ObjectDisposedException>(() => inner.Resolve(root, scoped));
+        Assert.Same(outerInstance, await outer.Resolve(root, scoped));
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () => await inner.Resolve(root, scoped));
 
         outer.Dispose();
 
@@ -75,7 +76,7 @@ public class ScopeLifetimeTests
     }
 
     [Fact]
-    public void ScopedAliasLeavesDisposalOfSingletonToApplication()
+    public async Task ScopedAliasLeavesDisposalOfSingletonToApplication()
     {
         var singleton = new ServiceKey<ScopedService, Singleton>();
         var scoped = new ServiceKey<ScopedService, Scoped>();
@@ -86,12 +87,12 @@ public class ScopeLifetimeTests
         using var application = new LifetimeHost().CreateApplication();
         using var outer = application.CreateScope();
         using var inner = outer.CreateScope();
-        var instance = inner.Resolve(layer, scoped);
-        Assert.Same(instance, outer.Resolve(layer, scoped));
+        var instance = await inner.Resolve(layer, scoped);
+        Assert.Same(instance, await outer.Resolve(layer, scoped));
 
         inner.Dispose();
         Assert.Equal(0, instance.DisposeCount);
-        Assert.Same(instance, outer.Resolve(layer, singleton));
+        Assert.Same(instance, await outer.Resolve(layer, singleton));
 
         outer.Dispose();
         Assert.Equal(0, instance.DisposeCount);

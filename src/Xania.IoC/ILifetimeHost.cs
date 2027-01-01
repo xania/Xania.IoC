@@ -1,3 +1,4 @@
+using System.Threading.Tasks;
 using System;
 
 namespace Xania.IoC
@@ -8,23 +9,23 @@ namespace Xania.IoC
         IApplicationLifetime CreateApplication();
     }
 
-    public interface IApplicationLifetime : IDisposable
+    public interface IApplicationLifetime : IDisposable, IAsyncDisposable
     {
         IScopeLifetime CreateScope();
 
-        Owned<T> ResolveOwned<T>(ServiceRegistry layer, ServiceKey<T, Transient> key);
+        ValueTask<Owned<T>> ResolveOwned<T>(ServiceRegistry layer, ServiceKey<T, Transient> key);
     }
 
     /// <summary>Owns scoped instances across the registration layers used for resolution.</summary>
-    /// <remarks>The host must serialize calls to this lifetime and its application and nested scopes.</remarks>
-    public interface IScopeLifetime : IDisposable
+    /// <remarks>The host must serialize calls to this lifetime and its application and nested scopes through completion of each await.</remarks>
+    public interface IScopeLifetime : IDisposable, IAsyncDisposable
     {
         IScopeLifetime CreateScope();
 
-        T Resolve<T>(ServiceRegistry layer, ServiceKey<T, Scoped> key);
+        ValueTask<T> Resolve<T>(ServiceRegistry layer, ServiceKey<T, Scoped> key);
 
-        T Resolve<T>(ServiceRegistry layer, ServiceKey<T, Singleton> key);
+        ValueTask<T> Resolve<T>(ServiceRegistry layer, ServiceKey<T, Singleton> key);
 
-        Owned<T> ResolveOwned<T>(ServiceRegistry layer, ServiceKey<T, Transient> key);
+        ValueTask<Owned<T>> ResolveOwned<T>(ServiceRegistry layer, ServiceKey<T, Transient> key);
     }
 }

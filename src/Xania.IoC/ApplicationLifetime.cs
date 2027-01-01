@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Threading;
 using System.Threading.Tasks;
 
 namespace Xania.IoC
@@ -13,36 +12,38 @@ namespace Xania.IoC
         private readonly Dictionary<ServiceRegistry, ActivationAttempt> attempts =
             new Dictionary<ServiceRegistry, ActivationAttempt>();
         // Completed attempts keep these instances alive until disposal takes ownership of them.
-        private readonly List<WeakReference<IDisposable>> disposables = new List<WeakReference<IDisposable>>();
+        private readonly List<WeakReference<object>> disposables = new List<WeakReference<object>>();
         private bool disposed;
 
         internal ApplicationLifetime() { }
 
         /// <summary>Resolves a singleton using the nearest registration visible from the layer.</summary>
-        public T Resolve<T>(ServiceRegistry layer, ServiceKey<T, Singleton> key) => ResolveSingleton(layer, key);
+        public ValueTask<T> Resolve<T>(ServiceRegistry layer, ServiceKey<T, Singleton> key) => ResolveSingleton(layer, key);
 
         /// <summary>Activates the selected singleton and its dependencies before first use.</summary>
-        public void Initialize<T>(ServiceRegistry layer, ServiceKey<T, Singleton> key) => ResolveSingleton(layer, key);
+        public async ValueTask Initialize<T>(ServiceRegistry layer, ServiceKey<T, Singleton> key) =>
+            await ResolveSingleton(layer, key).ConfigureAwait(false);
 
-        public Owned<T> ResolveOwned<T>(ServiceRegistry layer, ServiceKey<T, Transient> key) =>
+        public ValueTask<Owned<T>> ResolveOwned<T>(ServiceRegistry layer, ServiceKey<T, Transient> key) =>
             ResolveOwned(layer, key, null);
 
-        private Owned<T> ResolveOwned<T>(ServiceRegistry layer, ServiceKey<T, Transient> key, ScopeLifetime scope)
+        private async ValueTask<Owned<T>> ResolveOwned<T>(ServiceRegistry layer, ServiceKey<T, Transient> key, ScopeLifetime scope)
         {
-            ThrowIfDisposed();
+            lock (activationGate)
+                ThrowIfDisposed();
             if (layer == null) throw new ArgumentNullException(nameof(layer));
 
-            var disposables = new List<IDisposable>();
+            var disposables = new List<object>();
             var resolver = new TransientResolver(this, scope, layer, disposables);
             try
             {
-                return new Owned<T>(resolver.Resolve(key), disposables);
+                return new Owned<T>(await resolver.Resolve(key).ConfigureAwait(false), disposables);
             }
             catch (Exception activationError)
             {
                 try
                 {
-                    Owned<T>.DisposeResources(disposables);
+                    await OwnedResources.DisposeAsync(disposables).ConfigureAwait(false);
                 }
                 catch (AggregateException disposalError)
                 {
@@ -52,7 +53,8 @@ namespace Xania.IoC
             }
         }
 
-        private T ResolveSingleton<T, TLifetime>(ServiceRegistry layer, ServiceKey<T, TLifetime> key)
+        private ValueTask<T> ResolveSingleton<T, TLifetime>(ServiceRegistry layer, ServiceKey<T, TLifetime> key,
+            ActivationPath ancestry = null)
             where TLifetime : Transient
         {
             if (layer == null) throw new ArgumentNullException(nameof(layer));
@@ -74,24 +76,38 @@ namespace Xania.IoC
                     attempt = new ActivationAttempt();
                     attempts.Add(registration, attempt);
                 }
-                else if (!attempt.Completion.Task.IsCompleted && attempt.OwnerThreadId == Thread.CurrentThread.ManagedThreadId)
+                else if (!attempt.Completion.Task.IsCompleted && ancestry != null && ancestry.Contains(registration, key.ServiceType))
                 {
                     throw new InvalidOperationException($"A circular singleton dependency was found for {key.ServiceType}.");
                 }
             }
 
+            var completion = attempt.Completion.Task;
             if (!ownsAttempt)
-                return (T)attempt.Completion.Task.GetAwaiter().GetResult();
+                return completion.Status == TaskStatus.RanToCompletion
+                    ? new ValueTask<T>((T)completion.Result)
+                    : AwaitAttempt<T>(completion);
 
+            return ActivateSingleton(factory, registration, attempt, new ActivationPath(registration, key.ServiceType, ancestry));
+        }
+
+        private static async ValueTask<T> AwaitAttempt<T>(Task<object> completion) =>
+            (T)await completion.ConfigureAwait(false);
+
+        private async ValueTask<T> ActivateSingleton<T, TLifetime>(ServiceFactory<T, TLifetime> factory,
+            ServiceRegistry registration, ActivationAttempt attempt, ActivationPath ancestry)
+            where TLifetime : Transient
+        {
             try
             {
-                var instance = factory.Activate(new SingletonResolver<TLifetime>(this, registration));
+                var instance = await factory.Activate(new SingletonResolver<TLifetime>(this, registration, ancestry))
+                    .ConfigureAwait(false);
                 object completedInstance = instance;
                 lock (activationGate)
                 {
-                    if (completedInstance is IDisposable disposable &&
-                        !disposables.Exists(reference => reference.TryGetTarget(out var value) && ReferenceEquals(value, disposable)))
-                        disposables.Add(new WeakReference<IDisposable>(disposable));
+                    if (OwnedResources.IsDisposable(completedInstance) &&
+                        !disposables.Exists(reference => reference.TryGetTarget(out var value) && ReferenceEquals(value, completedInstance)))
+                        disposables.Add(new WeakReference<object>(completedInstance));
                     attempt.Completion.SetResult(completedInstance);
                 }
                 return instance;
@@ -101,10 +117,11 @@ namespace Xania.IoC
                 lock (activationGate)
                 {
                     attempt.Completion.SetException(error);
+                    // The activating caller can be the only consumer of a failed attempt.
+                    _ = attempt.Completion.Task.Exception;
                     attempts.Remove(registration);
                 }
-                // Observe the task even when the failed attempt has no waiting callers.
-                return (T)attempt.Completion.Task.GetAwaiter().GetResult();
+                throw;
             }
         }
 
@@ -119,40 +136,40 @@ namespace Xania.IoC
 
         public void Dispose()
         {
-            var resources = new List<IDisposable>();
+            var resources = ClaimResources(synchronous: true);
+            if (resources != null) OwnedResources.Dispose(resources);
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            var resources = ClaimResources(synchronous: false);
+            return resources == null ? default : OwnedResources.DisposeAsync(resources);
+        }
+
+        private List<object> ClaimResources(bool synchronous)
+        {
             lock (activationGate)
             {
-                if (disposed) return;
+                if (disposed) return null;
                 foreach (var attempt in attempts.Values)
                 {
                     if (!attempt.Completion.Task.IsCompleted)
                         throw new InvalidOperationException("The application cannot be disposed during singleton activation.");
                 }
 
-                disposed = true;
+                var resources = new List<object>();
                 foreach (var reference in disposables)
                 {
                     if (reference.TryGetTarget(out var resource))
                         resources.Add(resource);
                 }
+
+                if (synchronous) OwnedResources.RequireSynchronous(resources);
+                disposed = true;
+                // Retain weak identities for transient activations that overlap disposal.
                 attempts.Clear();
+                return resources;
             }
-
-            List<Exception> errors = null;
-            for (var index = resources.Count - 1; index >= 0; index--)
-            {
-                try
-                {
-                    resources[index].Dispose();
-                }
-                catch (Exception error)
-                {
-                    if (errors == null) errors = new List<Exception>();
-                    errors.Add(error);
-                }
-            }
-
-            if (errors != null) throw new AggregateException(errors);
         }
 
         private void ThrowIfDisposed()
@@ -162,12 +179,11 @@ namespace Xania.IoC
 
         private sealed class ActivationAttempt
         {
-            public int OwnerThreadId { get; } = Thread.CurrentThread.ManagedThreadId;
             public TaskCompletionSource<object> Completion { get; } =
                 new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
-        private bool OwnsDisposable(IDisposable instance)
+        private bool OwnsDisposable(object instance)
         {
             var owned = OwnsDisposable(instance, out var applicationDisposed);
             if (applicationDisposed)
@@ -175,7 +191,7 @@ namespace Xania.IoC
             return owned;
         }
 
-        private bool OwnsDisposable(IDisposable instance, out bool applicationDisposed)
+        private bool OwnsDisposable(object instance, out bool applicationDisposed)
         {
             lock (activationGate)
             {
@@ -190,14 +206,44 @@ namespace Xania.IoC
             private readonly ApplicationLifetime application;
             private readonly ServiceRegistry layer;
 
-            public SingletonResolver(ApplicationLifetime application, ServiceRegistry layer)
+            private readonly ActivationPath ancestry;
+
+            public SingletonResolver(ApplicationLifetime application, ServiceRegistry layer, ActivationPath ancestry)
             {
                 this.application = application;
                 this.layer = layer;
+                this.ancestry = ancestry;
             }
 
-            public T Resolve<T, TDependencyLifetime>(ServiceKey<T, TDependencyLifetime> key) where TDependencyLifetime : TLifetime =>
-                application.ResolveSingleton(layer, key);
+            public ValueTask<T> Resolve<T, TDependencyLifetime>(ServiceKey<T, TDependencyLifetime> key) where TDependencyLifetime : TLifetime =>
+                application.ResolveSingleton(layer, key, ancestry);
+        }
+
+        private sealed class ActivationPath
+        {
+            private readonly ServiceRegistry registration;
+            private readonly Type serviceType;
+            private readonly ActivationPath parent;
+
+            public ActivationPath(ServiceRegistry registration, Type serviceType, ActivationPath parent)
+            {
+                this.registration = registration;
+                this.serviceType = serviceType;
+                this.parent = parent;
+            }
+
+            public bool Contains(ServiceRegistry candidate, Type type)
+            {
+                for (var entry = this; entry != null; entry = entry.parent)
+                    if (entry.registration == candidate && entry.serviceType == type) return true;
+                return false;
+            }
+
+            public IEnumerable<ServiceRegistry> Registrations()
+            {
+                for (var entry = this; entry != null; entry = entry.parent)
+                    yield return entry.registration;
+            }
         }
 
         private sealed class TransientResolver : IResolver<Transient>
@@ -205,20 +251,20 @@ namespace Xania.IoC
             private readonly ApplicationLifetime application;
             private readonly ScopeLifetime scope;
             private readonly ServiceRegistry layer;
-            private readonly List<IDisposable> disposables;
-            private readonly HashSet<(ServiceRegistry Registration, Type ServiceType)> activating =
-                new HashSet<(ServiceRegistry Registration, Type ServiceType)>();
+            private readonly List<object> disposables;
+            private readonly ActivationPath ancestry;
 
             public TransientResolver(ApplicationLifetime application, ScopeLifetime scope, ServiceRegistry layer,
-                List<IDisposable> disposables)
+                List<object> disposables, ActivationPath ancestry = null)
             {
                 this.application = application;
                 this.scope = scope;
                 this.layer = layer;
                 this.disposables = disposables;
+                this.ancestry = ancestry;
             }
 
-            public T Resolve<T, TLifetime>(ServiceKey<T, TLifetime> key) where TLifetime : Transient
+            public ValueTask<T> Resolve<T, TLifetime>(ServiceKey<T, TLifetime> key) where TLifetime : Transient
             {
                 if (typeof(TLifetime) == typeof(Singleton))
                     return application.ResolveSingleton(layer, key);
@@ -230,47 +276,49 @@ namespace Xania.IoC
                     return scope.Resolve(layer, (ServiceKey<T, Scoped>)(object)key);
                 }
 
+                return ActivateTransient(key);
+            }
+
+            private async ValueTask<T> ActivateTransient<T, TLifetime>(ServiceKey<T, TLifetime> key)
+                where TLifetime : Transient
+            {
                 var registration = layer.FindRegistration(key);
                 if (registration == null)
                     throw new InvalidOperationException($"No transient registration was found for {key.ServiceType}.");
                 var resultType = Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T);
-                if (resultType.IsValueType && typeof(IDisposable).IsAssignableFrom(resultType))
+                if (resultType.IsValueType && (typeof(IDisposable).IsAssignableFrom(resultType) ||
+                    typeof(IAsyncDisposable).IsAssignableFrom(resultType)))
                     throw new InvalidOperationException("Disposable transient results must be reference types.");
-                var identity = (registration, key.ServiceType);
-                if (!activating.Add(identity))
+                if (ancestry != null && ancestry.Contains(registration, key.ServiceType))
                     throw new InvalidOperationException($"A circular transient dependency was found for {key.ServiceType}.");
 
-                try
+                var path = new ActivationPath(registration, key.ServiceType, ancestry);
+                registration.GuardOpenGenericExpansion(key.ServiceType, path.Registrations());
+                // Lifetime dispatch establishes the exact transient type of the invariant key.
+                var factory = (ServiceFactory<T, Transient>)(object)registration.GetFactory(key);
+                var resolver = new TransientResolver(application, scope, layer, disposables, path);
+                var instance = await factory.Activate(resolver).ConfigureAwait(false);
+                object resource = instance;
+                if (OwnedResources.IsDisposable(resource))
                 {
-                    // Keys are invariant. The lifetime dispatch above establishes the exact transient type.
-                    registration.GuardOpenGenericExpansion(key.ServiceType, activating.Select(value => value.Registration));
-                    var transientFactory = (ServiceFactory<T, Transient>)(object)registration.GetFactory(key);
-                    var instance = transientFactory.Activate(this);
-                    if (instance is IDisposable disposable)
-                    {
-                        // Boxing a copied value cannot establish who owns the underlying resource.
-                        if (disposable.GetType().IsValueType)
-                            throw new InvalidOperationException("Disposable transient results must be reference types.");
+                    // Boxing a copied value cannot establish who owns the underlying resource.
+                    if (resource.GetType().IsValueType)
+                        throw new InvalidOperationException("Disposable transient results must be reference types.");
 
-                        if (!application.OwnsDisposable(disposable, out var applicationDisposed) &&
-                            (scope == null || !scope.OwnsDisposable(disposable)) &&
-                            !disposables.Exists(value => ReferenceEquals(value, disposable)))
-                            disposables.Add(disposable);
-                        if (applicationDisposed)
-                            throw new ObjectDisposedException(nameof(ApplicationLifetime));
-                    }
-                    else
-                    {
-                        // Even a non-disposable wrapper may borrow an already disposed singleton.
-                        lock (application.activationGate)
-                            application.ThrowIfDisposed();
-                    }
-                    return instance;
+                    if (!application.OwnsDisposable(resource, out var applicationDisposed) &&
+                        (scope == null || !scope.OwnsDisposable(resource)) &&
+                        !disposables.Exists(value => ReferenceEquals(value, resource)))
+                        disposables.Add(resource);
+                    if (applicationDisposed)
+                        throw new ObjectDisposedException(nameof(ApplicationLifetime));
                 }
-                finally
+                else
                 {
-                    activating.Remove(identity);
+                    // Even a non-disposable wrapper may borrow an already disposed singleton.
+                    lock (application.activationGate)
+                        application.ThrowIfDisposed();
                 }
+                return instance;
             }
         }
 
@@ -281,7 +329,7 @@ namespace Xania.IoC
                 new Dictionary<(ServiceRegistry Registration, ServiceRegistry Layer, Type ServiceType), object>();
             private readonly HashSet<(ServiceRegistry Registration, ServiceRegistry Layer, Type ServiceType)> activating =
                 new HashSet<(ServiceRegistry Registration, ServiceRegistry Layer, Type ServiceType)>();
-            private readonly List<IDisposable> disposables = new List<IDisposable>();
+            private readonly List<object> disposables = new List<object>();
             private bool disposed;
 
             public ScopeLifetime(ApplicationLifetime application) => this.application = application;
@@ -292,21 +340,21 @@ namespace Xania.IoC
                 return application.CreateScope();
             }
 
-            public T Resolve<T>(ServiceRegistry layer, ServiceKey<T, Scoped> key) => ResolveScoped(layer, key);
+            public ValueTask<T> Resolve<T>(ServiceRegistry layer, ServiceKey<T, Scoped> key) => ResolveScoped(layer, key);
 
-            public T Resolve<T>(ServiceRegistry layer, ServiceKey<T, Singleton> key)
+            public ValueTask<T> Resolve<T>(ServiceRegistry layer, ServiceKey<T, Singleton> key)
             {
                 ThrowIfDisposed();
                 return application.Resolve(layer, key);
             }
 
-            public Owned<T> ResolveOwned<T>(ServiceRegistry layer, ServiceKey<T, Transient> key)
+            public ValueTask<Owned<T>> ResolveOwned<T>(ServiceRegistry layer, ServiceKey<T, Transient> key)
             {
                 ThrowIfDisposed();
                 return application.ResolveOwned(layer, key, this);
             }
 
-            private T ResolveScoped<T, TLifetime>(ServiceRegistry layer, ServiceKey<T, TLifetime> key)
+            private async ValueTask<T> ResolveScoped<T, TLifetime>(ServiceRegistry layer, ServiceKey<T, TLifetime> key)
                 where TLifetime : Scoped
             {
                 ThrowIfDisposed();
@@ -326,12 +374,13 @@ namespace Xania.IoC
                 try
                 {
                     registration.GuardOpenGenericExpansion(key.ServiceType, activating.Select(value => value.Registration));
-                    object instance = registration.GetFactory(key).Activate(new ScopeResolver<TLifetime>(this, layer));
+                    object instance = await registration.GetFactory(key).Activate(new ScopeResolver<TLifetime>(this, layer))
+                        .ConfigureAwait(false);
                     instances.Add(identity, instance);
-                    if (instance is IDisposable disposable &&
-                        !application.OwnsDisposable(disposable) &&
-                        !disposables.Exists(value => ReferenceEquals(value, disposable)))
-                        disposables.Add(disposable);
+                    if (OwnedResources.IsDisposable(instance) &&
+                        !application.OwnsDisposable(instance) &&
+                        !disposables.Exists(value => ReferenceEquals(value, instance)))
+                        disposables.Add(instance);
                     return (T)instance;
                 }
                 finally
@@ -342,26 +391,28 @@ namespace Xania.IoC
 
             public void Dispose()
             {
-                if (disposed) return;
+                var resources = ClaimResources(synchronous: true);
+                if (resources != null) OwnedResources.Dispose(resources);
+            }
+
+            public ValueTask DisposeAsync()
+            {
+                var resources = ClaimResources(synchronous: false);
+                return resources == null ? default : OwnedResources.DisposeAsync(resources);
+            }
+
+            private List<object> ClaimResources(bool synchronous)
+            {
+                if (disposed) return null;
                 if (activating.Count != 0)
                     throw new InvalidOperationException("The scope cannot be disposed during scoped activation.");
+                if (synchronous) OwnedResources.RequireSynchronous(disposables);
+
+                var resources = new List<object>(disposables);
                 disposed = true;
                 instances.Clear();
-                List<Exception> errors = null;
-                for (var index = disposables.Count - 1; index >= 0; index--)
-                {
-                    try
-                    {
-                        disposables[index].Dispose();
-                    }
-                    catch (Exception error)
-                    {
-                        if (errors == null) errors = new List<Exception>();
-                        errors.Add(error);
-                    }
-                }
                 disposables.Clear();
-                if (errors != null) throw new AggregateException(errors);
+                return resources;
             }
 
             private void ThrowIfDisposed()
@@ -369,7 +420,7 @@ namespace Xania.IoC
                 if (disposed) throw new ObjectDisposedException(nameof(ScopeLifetime));
             }
 
-            public bool OwnsDisposable(IDisposable instance) =>
+            public bool OwnsDisposable(object instance) =>
                 disposables.Exists(value => ReferenceEquals(value, instance));
 
             private sealed class ScopeResolver<TLifetime> : IResolver<TLifetime> where TLifetime : Scoped
@@ -383,7 +434,7 @@ namespace Xania.IoC
                     this.layer = layer;
                 }
 
-                public T Resolve<T, TDependencyLifetime>(ServiceKey<T, TDependencyLifetime> key)
+                public ValueTask<T> Resolve<T, TDependencyLifetime>(ServiceKey<T, TDependencyLifetime> key)
                     where TDependencyLifetime : TLifetime =>
                     typeof(TDependencyLifetime) == typeof(Singleton)
                         ? scope.application.ResolveSingleton(layer, key)

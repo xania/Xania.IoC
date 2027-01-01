@@ -1,3 +1,4 @@
+using System.Threading.Tasks;
 using System;
 using System.Collections.Generic;
 using Xunit;
@@ -7,19 +8,19 @@ namespace Xania.IoC.RuntimeTests;
 public class ServiceKeyTests
 {
     [Fact]
-    public void SameTypeAndLifetimeSupplyDistinctValuesInDeclarationOrder()
+    public async Task SameTypeAndLifetimeSupplyDistinctValuesInDeclarationOrder()
     {
         var source = new ServiceKey<string, Scoped>();
         var destination = new ServiceKey<string, Scoped>();
         var route = new ServiceKey<string, Scoped>();
         var resolver = new Values();
-        resolver.Add(source.Bind(() => "Amsterdam"));
-        resolver.Add(destination.Bind(() => "Utrecht"));
+        await resolver.Add(source.Bind(() => "Amsterdam"));
+        await resolver.Add(destination.Bind(() => "Utrecht"));
 
         var factory = route.Bind(destination, source, (from, to) => $"{from} to {to}");
 
         Assert.Same(route, factory.Key);
-        Assert.Equal("Utrecht to Amsterdam", factory.Activate(resolver));
+        Assert.Equal("Utrecht to Amsterdam", await factory.Activate(resolver));
     }
 
     [Fact]
@@ -63,10 +64,10 @@ public class ServiceKeyTests
     {
         private readonly Dictionary<object, object> values = new();
 
-        public void Add(ServiceFactory<string, Scoped> factory) =>
-            values.Add(factory.Key, factory.Activate(this));
+        public async Task Add(ServiceFactory<string, Scoped> factory) =>
+            values.Add(factory.Key, await factory.Activate(this));
 
-        public T Resolve<T, TDependencyLifetime>(ServiceKey<T, TDependencyLifetime> key)
-            where TDependencyLifetime : Scoped => (T)values[key];
+        public ValueTask<T> Resolve<T, TDependencyLifetime>(ServiceKey<T, TDependencyLifetime> key)
+            where TDependencyLifetime : Scoped => new ValueTask<T>((T)values[key]);
     }
 }

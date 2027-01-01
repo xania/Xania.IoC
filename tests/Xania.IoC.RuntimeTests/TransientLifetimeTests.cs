@@ -8,7 +8,7 @@ namespace Xania.IoC.RuntimeTests;
 public class TransientLifetimeTests
 {
     [Fact]
-    public void EachResolutionUsesTheRequestingLayerAndCreatesFreshTransients()
+    public async Task EachResolutionUsesTheRequestingLayerAndCreatesFreshTransients()
     {
         var singleton = new ServiceKey<string, Singleton>();
         var leaf = new ServiceKey<object, Transient>();
@@ -22,8 +22,8 @@ public class TransientLifetimeTests
             .Override(singleton, singleton.Bind(() => "child"));
 
         using IApplicationLifetime application = new LifetimeHost().CreateApplication();
-        using var first = application.ResolveOwned(child, root);
-        using var second = application.ResolveOwned(child, root);
+        using var first = await application.ResolveOwned(child, root);
+        using var second = await application.ResolveOwned(child, root);
 
         Assert.NotSame(first.Value, second.Value);
         Assert.Equal("child", Assert.IsType<Tuple<string>>(first.Value.Item1).Item1);
@@ -32,7 +32,7 @@ public class TransientLifetimeTests
     }
 
     [Fact]
-    public void ScopedDependenciesRequireAnActiveScope()
+    public async Task ScopedDependenciesRequireAnActiveScope()
     {
         var scoped = new ServiceKey<object, Scoped>();
         var transient = new ServiceKey<object, Transient>();
@@ -41,19 +41,19 @@ public class TransientLifetimeTests
         var child = layer.Override(scoped, scoped.Bind(() => new object()));
 
         using var application = new LifetimeHost().CreateApplication();
-        Assert.Throws<InvalidOperationException>(() => application.ResolveOwned(child, transient));
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await application.ResolveOwned(child, transient));
         using var scope = application.CreateScope();
-        using (var result = scope.ResolveOwned(child, transient))
+        using (var result = await scope.ResolveOwned(child, transient))
         {
-            Assert.Same(scope.Resolve(child, scoped), result.Value);
-            Assert.NotSame(scope.Resolve(layer, scoped), result.Value);
+            Assert.Same(await scope.Resolve(child, scoped), result.Value);
+            Assert.NotSame(await scope.Resolve(layer, scoped), result.Value);
         }
         scope.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => scope.ResolveOwned(child, transient));
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () => await scope.ResolveOwned(child, transient));
     }
 
     [Fact]
-    public void WrapperDisposesOwnedTransientsOnceAndLeavesBorrowedAliasesAlone()
+    public async Task WrapperDisposesOwnedTransientsOnceAndLeavesBorrowedAliasesAlone()
     {
         var singleton = new ServiceKey<Resource, Singleton>();
         var scoped = new ServiceKey<Resource, Scoped>();
@@ -75,7 +75,7 @@ public class TransientLifetimeTests
 
         using var application = new LifetimeHost().CreateApplication();
         using var scope = application.CreateScope();
-        var result = scope.ResolveOwned(layer, root);
+        var result = await scope.ResolveOwned(layer, root);
         var (owned, singletonResource, scopedResource) = result.Value;
         result.Dispose();
         result.Dispose();
@@ -90,7 +90,7 @@ public class TransientLifetimeTests
     }
 
     [Fact]
-    public void BoxedDisposableStructAliasesRemainOwnedByTheirSourceLifetimes()
+    public async Task BoxedDisposableStructAliasesRemainOwnedByTheirSourceLifetimes()
     {
         var singleton = new ServiceKey<StructResource, Singleton>();
         var scoped = new ServiceKey<StructResource, Scoped>();
@@ -106,8 +106,8 @@ public class TransientLifetimeTests
 
         using var application = new LifetimeHost().CreateApplication();
         using var scope = application.CreateScope();
-        Assert.Throws<InvalidOperationException>(() => scope.ResolveOwned(layer, singletonAlias));
-        Assert.Throws<InvalidOperationException>(() => scope.ResolveOwned(layer, scopedAlias));
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await scope.ResolveOwned(layer, singletonAlias));
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await scope.ResolveOwned(layer, scopedAlias));
         Assert.Equal(0, singletonCounter.DisposeCount);
         Assert.Equal(0, scopedCounter.DisposeCount);
 
@@ -120,7 +120,7 @@ public class TransientLifetimeTests
     }
 
     [Fact]
-    public void DisposableStructTransientIsRejectedBeforeItsFactoryRuns()
+    public async Task DisposableStructTransientIsRejectedBeforeItsFactoryRuns()
     {
         var leaf = new ServiceKey<StructResource, Transient>();
         var alias = new ServiceKey<object, Transient>();
@@ -129,7 +129,7 @@ public class TransientLifetimeTests
             .Register(alias.Bind(leaf, value => value));
 
         using var application = new LifetimeHost().CreateApplication();
-        Assert.Throws<InvalidOperationException>(() => application.ResolveOwned(layer, alias));
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await application.ResolveOwned(layer, alias));
     }
 
     [Fact]
@@ -143,7 +143,7 @@ public class TransientLifetimeTests
         var other = new ServiceKey<Resource, Singleton>();
         var alias = new ServiceKey<Resource, Transient>();
         var root = ServiceRegistry.Empty.Register(singleton.Bind(() => new Resource()));
-        var borrowed = application.Resolve(root, singleton);
+        var borrowed = await application.Resolve(root, singleton);
         var layer = root.Register(alias.Bind(() => borrowed)).Register(other.Bind(() =>
         {
             entered.Set();
@@ -151,11 +151,11 @@ public class TransientLifetimeTests
             return new Resource();
         }));
 
-        var activation = Task.Run(() => application.Resolve(layer, other));
+        var activation = Task.Run(async () => await application.Resolve(layer, other));
         try
         {
             Assert.True(entered.Wait(timeout));
-            using var result = application.ResolveOwned(layer, alias);
+            using var result = await application.ResolveOwned(layer, alias);
             Assert.Same(borrowed, result.Value);
         }
         finally
@@ -172,7 +172,7 @@ public class TransientLifetimeTests
     }
 
     [Fact]
-    public void FailedActivationReleasesAlreadyCreatedTransients()
+    public async Task FailedActivationReleasesAlreadyCreatedTransients()
     {
         var leaf = new ServiceKey<Resource, Transient>();
         var root = new ServiceKey<object, Transient>();
@@ -182,20 +182,20 @@ public class TransientLifetimeTests
             .Register(root.Bind(leaf, _ => throw failure));
 
         using var application = new LifetimeHost().CreateApplication();
-        Assert.Same(failure, Assert.Throws<InvalidOperationException>(() => application.ResolveOwned(layer, root)));
+        Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(async () => await application.ResolveOwned(layer, root)));
         Assert.Equal(1, resource.DisposeCount);
     }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void DisposalDuringActivationReleasesFreshResultsButLeavesSingletonAliasesAlone(bool returnAlias)
+    public async Task DisposalDuringActivationReleasesFreshResultsButLeavesSingletonAliasesAlone(bool returnAlias)
     {
         using var application = new LifetimeHost().CreateApplication();
         var singleton = new ServiceKey<Resource, Singleton>();
         var transient = new ServiceKey<Resource, Transient>();
         var registrations = ServiceRegistry.Empty.Register(singleton.Bind(() => new Resource()));
-        var borrowed = application.Resolve(registrations, singleton);
+        var borrowed = await application.Resolve(registrations, singleton);
         var result = returnAlias ? borrowed : new Resource();
         var layer = registrations.Register(transient.Bind(() =>
         {
@@ -203,13 +203,13 @@ public class TransientLifetimeTests
             return result;
         }));
 
-        Assert.Throws<ObjectDisposedException>(() => application.ResolveOwned(layer, transient));
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () => await application.ResolveOwned(layer, transient));
         Assert.Equal(1, result.DisposeCount);
         Assert.Equal(1, borrowed.DisposeCount);
     }
 
     [Fact]
-    public void DisposalDuringNonDisposableActivationReleasesPriorTransientsAndRejectsBorrowedWrapper()
+    public async Task DisposalDuringNonDisposableActivationReleasesPriorTransientsAndRejectsBorrowedWrapper()
     {
         using var application = new LifetimeHost().CreateApplication();
         var singleton = new ServiceKey<Resource, Singleton>();
@@ -217,14 +217,14 @@ public class TransientLifetimeTests
         var root = new ServiceKey<Tuple<Resource, Resource>, Transient>();
         var owned = new Resource();
         var registrations = ServiceRegistry.Empty.Register(singleton.Bind(() => new Resource()));
-        var borrowed = application.Resolve(registrations, singleton);
+        var borrowed = await application.Resolve(registrations, singleton);
         var layer = registrations.Register(leaf.Bind(() => owned)).Register(root.Bind(leaf, singleton, (first, second) =>
         {
             application.Dispose();
             return Tuple.Create(first, second);
         }));
 
-        Assert.Throws<ObjectDisposedException>(() => application.ResolveOwned(layer, root));
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () => await application.ResolveOwned(layer, root));
         application.Dispose();
         Assert.Equal(1, owned.DisposeCount);
         Assert.Equal(1, borrowed.DisposeCount);
