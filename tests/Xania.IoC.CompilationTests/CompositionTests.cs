@@ -110,7 +110,10 @@ public class CompositionTests
         if (allowed)
             Assert.Empty(errors);
         else
+        {
             Assert.Equal(2, errors.Length);
+            Assert.All(errors, error => Assert.Equal("CS1503", error.Id));
+        }
     }
 
     [Theory]
@@ -227,7 +230,9 @@ public class CompositionTests
             }
             """);
 
-        Assert.Equal("CS0411", Assert.Single(errors).Id);
+        // The open-registration overloads change overload-resolution diagnostics, but the invalid closed override still must not compile.
+        Assert.Equal(2, errors.Length);
+        Assert.All(errors, error => Assert.Equal("CS1503", error.Id));
     }
 
     private static readonly string Runtime = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
