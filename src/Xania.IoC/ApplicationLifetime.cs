@@ -50,7 +50,7 @@ namespace Xania.IoC
         public IScopeLifetime CreateScope()
         {
             ThrowIfDisposed();
-            return new ScopeLifetime();
+            return new ScopeLifetime(this);
         }
 
         public void Dispose()
@@ -84,6 +84,9 @@ namespace Xania.IoC
             if (disposed) throw new ObjectDisposedException(nameof(ApplicationLifetime));
         }
 
+        private bool OwnsDisposable(IDisposable instance) =>
+            disposables.Exists(value => ReferenceEquals(value, instance));
+
         private sealed class SingletonResolver<TLifetime> : IResolver<TLifetime> where TLifetime : Transient
         {
             private readonly ApplicationLifetime application;
@@ -101,7 +104,109 @@ namespace Xania.IoC
 
         private sealed class ScopeLifetime : IScopeLifetime
         {
-            public void Dispose() { }
+            private readonly ApplicationLifetime application;
+            private readonly Dictionary<(ServiceRegistry Registration, ServiceRegistry Layer), object> instances =
+                new Dictionary<(ServiceRegistry Registration, ServiceRegistry Layer), object>();
+            private readonly HashSet<(ServiceRegistry Registration, ServiceRegistry Layer)> activating =
+                new HashSet<(ServiceRegistry Registration, ServiceRegistry Layer)>();
+            private readonly List<IDisposable> disposables = new List<IDisposable>();
+            private bool disposed;
+
+            public ScopeLifetime(ApplicationLifetime application) => this.application = application;
+
+            public IScopeLifetime CreateScope()
+            {
+                ThrowIfDisposed();
+                return application.CreateScope();
+            }
+
+            public T Resolve<T>(ServiceRegistry layer, ServiceKey<T, Scoped> key) => ResolveScoped(layer, key);
+
+            public T Resolve<T>(ServiceRegistry layer, ServiceKey<T, Singleton> key)
+            {
+                ThrowIfDisposed();
+                return application.Resolve(layer, key);
+            }
+
+            private T ResolveScoped<T, TLifetime>(ServiceRegistry layer, ServiceKey<T, TLifetime> key)
+                where TLifetime : Scoped
+            {
+                ThrowIfDisposed();
+                application.ThrowIfDisposed();
+                if (layer == null) throw new ArgumentNullException(nameof(layer));
+
+                var registration = layer.FindRegistration(key, out var factory);
+                if (registration == null)
+                    throw new InvalidOperationException($"No scoped registration was found for {key.ServiceType}.");
+
+                var identity = (registration, layer);
+                if (instances.TryGetValue(identity, out var cached))
+                    return (T)cached;
+                if (!activating.Add(identity))
+                    throw new InvalidOperationException($"A circular scoped dependency was found for {key.ServiceType}.");
+
+                try
+                {
+                    object instance = factory.Activate(new ScopeResolver<TLifetime>(this, layer));
+                    instances.Add(identity, instance);
+                    if (instance is IDisposable disposable &&
+                        !application.OwnsDisposable(disposable) &&
+                        !disposables.Exists(value => ReferenceEquals(value, disposable)))
+                        disposables.Add(disposable);
+                    return (T)instance;
+                }
+                finally
+                {
+                    activating.Remove(identity);
+                }
+            }
+
+            public void Dispose()
+            {
+                if (disposed) return;
+                if (activating.Count != 0)
+                    throw new InvalidOperationException("The scope cannot be disposed during scoped activation.");
+                disposed = true;
+                instances.Clear();
+                List<Exception> errors = null;
+                for (var index = disposables.Count - 1; index >= 0; index--)
+                {
+                    try
+                    {
+                        disposables[index].Dispose();
+                    }
+                    catch (Exception error)
+                    {
+                        if (errors == null) errors = new List<Exception>();
+                        errors.Add(error);
+                    }
+                }
+                disposables.Clear();
+                if (errors != null) throw new AggregateException(errors);
+            }
+
+            private void ThrowIfDisposed()
+            {
+                if (disposed) throw new ObjectDisposedException(nameof(ScopeLifetime));
+            }
+
+            private sealed class ScopeResolver<TLifetime> : IResolver<TLifetime> where TLifetime : Scoped
+            {
+                private readonly ScopeLifetime scope;
+                private readonly ServiceRegistry layer;
+
+                public ScopeResolver(ScopeLifetime scope, ServiceRegistry layer)
+                {
+                    this.scope = scope;
+                    this.layer = layer;
+                }
+
+                public T Resolve<T, TDependencyLifetime>(ServiceKey<T, TDependencyLifetime> key)
+                    where TDependencyLifetime : TLifetime =>
+                    typeof(TDependencyLifetime) == typeof(Singleton)
+                        ? scope.application.ResolveSingleton(layer, key)
+                        : scope.ResolveScoped(layer, key);
+            }
         }
     }
 }
