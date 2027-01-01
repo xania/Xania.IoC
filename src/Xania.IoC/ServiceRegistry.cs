@@ -87,16 +87,16 @@ namespace Xania.IoC
 
         // Registration positions increase towards the root. A dependency can only
         // see registrations at or above the layer from which it resolves.
-        private static IReadOnlyList<ServiceRegistry> VisibleChain(ServiceKey key, int visibleFrom,
+        private static (List<ServiceRegistry> Chain, int Index) FindVisibleChain(ServiceKey key, int visibleFrom,
             Dictionary<ServiceKey, List<ServiceRegistry>> registrations,
             Dictionary<ServiceRegistry, int> positions)
         {
             if (!registrations.TryGetValue(key, out var chain))
-                return Array.Empty<ServiceRegistry>();
+                return (null, 0);
             var index = 0;
             while (index < chain.Count && positions[chain[index]] < visibleFrom)
                 index++;
-            return index == 0 ? chain : chain.GetRange(index, chain.Count - index);
+            return (chain, index);
         }
 
         private static IEnumerable<DependencyDiagnostic> ValidateFrom(ServiceKey root,
@@ -120,17 +120,19 @@ namespace Xania.IoC
                     continue;
                 }
 
-                var chain = VisibleChain(current, visibleFrom, registrations, positions);
-                var entry = new DependencyPathEntry(current, chain);
-                if (chain.Count == 0)
+                var (chain, firstVisible) = FindVisibleChain(current, visibleFrom, registrations, positions);
+                if (chain == null || firstVisible == chain.Count)
                 {
-                    yield return new DependencyDiagnostic(DependencyDiagnosticKind.MissingDependency, path, entry);
+                    var missing = new DependencyPathEntry(current, Array.Empty<ServiceRegistry>());
+                    yield return new DependencyDiagnostic(DependencyDiagnosticKind.MissingDependency, path, missing);
                     continue;
                 }
 
-                var registration = chain[0];
+                var registration = chain[firstVisible];
                 if (completed.Contains(registration))
                     continue;
+                var entry = new DependencyPathEntry(current,
+                    firstVisible == 0 ? chain : chain.GetRange(firstVisible, chain.Count - firstVisible));
                 if (!active.Add(registration))
                 {
                     yield return new DependencyDiagnostic(DependencyDiagnosticKind.Cycle, path, entry);
