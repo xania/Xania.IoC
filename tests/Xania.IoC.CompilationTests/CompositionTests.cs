@@ -52,7 +52,7 @@ public class CompositionTests
         var resolverErrors = Compile($$"""
             class Consumer
             {
-                string Read(IResolver<{{consumer}}> resolver, ServiceKey<string, {{dependency}}> key) =>
+                System.Threading.Tasks.ValueTask<string> Read(IResolver<{{consumer}}> resolver, ServiceKey<string, {{dependency}}> key) =>
                     resolver.Resolve(key);
             }
             """);
@@ -222,14 +222,14 @@ public class CompositionTests
         Assert.Empty(Compile("""
             class Consumer
             {
-                void Run(ILifetimeHost host)
+                async System.Threading.Tasks.Task Run(ILifetimeHost host)
                 {
                     using var application = host.CreateApplication();
                     using var scope = application.CreateScope();
                     var key = new ServiceKey<string, Transient>();
                     var layer = ServiceRegistry.Empty.Register(key.Bind(() => "value"));
-                    using var applicationValue = application.ResolveOwned(layer, key);
-                    using var scopedValue = scope.ResolveOwned(layer, key);
+                    using var applicationValue = await application.ResolveOwned(layer, key);
+                    using var scopedValue = await scope.ResolveOwned(layer, key);
                 }
             }
             """));
@@ -241,7 +241,7 @@ public class CompositionTests
         var errors = Compile("""
             class Consumer
             {
-                string Resolve(IResolver<Singleton> resolver, ServiceKey metadata) =>
+                System.Threading.Tasks.ValueTask<string> Resolve(IResolver<Singleton> resolver, ServiceKey metadata) =>
                     resolver.Resolve(metadata);
             }
             """);
@@ -274,6 +274,8 @@ public class CompositionTests
             MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
             MetadataReference.CreateFromFile(Path.Combine(Runtime, "System.Runtime.dll")),
             MetadataReference.CreateFromFile(Path.Combine(Runtime, "netstandard.dll")),
+            MetadataReference.CreateFromFile(Path.Combine(Runtime, "System.Threading.Tasks.Extensions.dll")),
+            MetadataReference.CreateFromFile(Path.Combine(AppContext.BaseDirectory, "References", "Microsoft.Bcl.AsyncInterfaces.dll")),
             MetadataReference.CreateFromFile(Path.Combine(AppContext.BaseDirectory, "Xania.IoC.dll"))
         ],
         options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));

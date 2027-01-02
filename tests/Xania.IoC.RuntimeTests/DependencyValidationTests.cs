@@ -1,3 +1,4 @@
+using System.Threading.Tasks;
 using System;
 using System.Linq;
 using Xunit;
@@ -31,7 +32,7 @@ public class DependencyValidationTests
     }
 
     [Fact]
-    public void EffectiveSingletonOverrideDoesNotIntroduceAFalseCycle()
+    public async Task EffectiveSingletonOverrideDoesNotIntroduceAFalseCycle()
     {
         var first = new ServiceKey<int, Singleton>();
         var second = new ServiceKey<int, Singleton>();
@@ -40,12 +41,12 @@ public class DependencyValidationTests
         var overridden = valid.Override(first, first.Bind(second, value => value + 1));
         Assert.Empty(overridden.Validate());
         using var application = new LifetimeHost().CreateApplication();
-        Assert.Equal(3, application.Resolve(overridden, first));
-        Assert.Equal(2, application.Resolve(overridden, second));
+        Assert.Equal(3, await application.Resolve(overridden, first));
+        Assert.Equal(2, await application.Resolve(overridden, second));
     }
 
     [Fact]
-    public void SingletonValidationRejectsDependenciesRegisteredOnlyInChildLayers()
+    public async Task SingletonValidationRejectsDependenciesRegisteredOnlyInChildLayers()
     {
         var first = new ServiceKey<int, Singleton>();
         var later = new ServiceKey<int, Singleton>();
@@ -56,10 +57,10 @@ public class DependencyValidationTests
         Assert.Equal(new ServiceKey[] { first, later }, diagnostic.Path.Select(entry => entry.Key));
         Assert.Empty(diagnostic.Path[1].RegistrationChain);
         using var application = new LifetimeHost().CreateApplication();
-        Assert.Throws<InvalidOperationException>(() => application.Resolve(child, first));
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await application.Resolve(child, first));
         var repaired = child.Override(first, first.Bind(later, value => value));
         Assert.Empty(repaired.Validate());
-        Assert.Equal(2, application.Resolve(repaired, first));
+        Assert.Equal(2, await application.Resolve(repaired, first));
     }
 
     [Fact]
@@ -82,14 +83,14 @@ public class DependencyValidationTests
     }
 
     [Fact]
-    public void SingletonSelfDependencyRemainsACycle()
+    public async Task SingletonSelfDependencyRemainsACycle()
     {
         var key = new ServiceKey<int, Singleton>();
         var registry = ServiceRegistry.Empty.Register(key.Bind(key, value => value));
         var diagnostic = Assert.Single(registry.Validate());
         Assert.Equal(DependencyDiagnosticKind.Cycle, diagnostic.Kind);
         using var application = new LifetimeHost().CreateApplication();
-        Assert.Throws<InvalidOperationException>(() => application.Resolve(registry, key));
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await application.Resolve(registry, key));
     }
     [Fact]
     public void SharedDependenciesPassAndBothFactoryArgumentsAreValidated()

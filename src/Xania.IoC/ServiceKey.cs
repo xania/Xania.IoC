@@ -1,3 +1,4 @@
+using System.Threading.Tasks;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -24,13 +25,13 @@ namespace Xania.IoC
 
         internal Type LookupType { get; }
         internal bool IsCollection { get; }
-        internal abstract object ResolveOriginal(IOriginalServiceResolver resolver);
+        internal abstract ValueTask<object> ResolveOriginal(IOriginalServiceResolver resolver);
     }
 
     // Projections need the original boxed instance for reference identity and ownership.
     internal interface IOriginalServiceResolver
     {
-        object ResolveOriginal<T, TLifetime>(ServiceKey<T, TLifetime> key) where TLifetime : Transient;
+        ValueTask<object> ResolveOriginal<T, TLifetime>(ServiceKey<T, TLifetime> key) where TLifetime : Transient;
     }
 
     /// <summary>Identifies one service by reference, even among services of the same type and lifetime.</summary>
@@ -60,7 +61,7 @@ namespace Xania.IoC
 
         internal Func<object[], T> Project { get; }
 
-        internal override object ResolveOriginal(IOriginalServiceResolver resolver) => resolver.ResolveOriginal(this);
+        internal override ValueTask<object> ResolveOriginal(IOriginalServiceResolver resolver) => resolver.ResolveOriginal(this);
 
         internal override object Identity { get; }
 
@@ -94,7 +95,7 @@ namespace Xania.IoC
         {
             if (factory == null) throw new ArgumentNullException(nameof(factory));
 
-            return new ServiceFactory<T, TLifetime>(this, _ => factory());
+            return BindAsync(() => new ValueTask<T>(factory()));
         }
 
         public ServiceFactory<T, TLifetime> Bind<TDependency, TDependencyLifetime>(
@@ -104,7 +105,7 @@ namespace Xania.IoC
             if (dependency == null) throw new ArgumentNullException(nameof(dependency));
             if (factory == null) throw new ArgumentNullException(nameof(factory));
 
-            return new ServiceFactory<T, TLifetime>(this, resolver => factory(resolver.Resolve(dependency)), dependency);
+            return BindAsync(dependency, value => new ValueTask<T>(factory(value)));
         }
 
         public ServiceFactory<T, TLifetime> Bind<TFirst, TFirstLifetime, TSecond, TSecondLifetime>(
@@ -117,8 +118,44 @@ namespace Xania.IoC
             if (second == null) throw new ArgumentNullException(nameof(second));
             if (factory == null) throw new ArgumentNullException(nameof(factory));
 
+            return BindAsync(first, second, (one, two) => new ValueTask<T>(factory(one, two)));
+        }
+
+        public ServiceFactory<T, TLifetime> BindAsync(Func<ValueTask<T>> factory)
+        {
+            if (factory == null) throw new ArgumentNullException(nameof(factory));
+
+            return new ServiceFactory<T, TLifetime>(this, _ => factory());
+        }
+
+        public ServiceFactory<T, TLifetime> BindAsync<TDependency, TDependencyLifetime>(
+            ServiceKey<TDependency, TDependencyLifetime> dependency, Func<TDependency, ValueTask<T>> factory)
+            where TDependencyLifetime : TLifetime
+        {
+            if (dependency == null) throw new ArgumentNullException(nameof(dependency));
+            if (factory == null) throw new ArgumentNullException(nameof(factory));
+
+            return new ServiceFactory<T, TLifetime>(this, async resolver =>
+                await factory(await resolver.Resolve(dependency).ConfigureAwait(false)).ConfigureAwait(false), dependency);
+        }
+
+        public ServiceFactory<T, TLifetime> BindAsync<TFirst, TFirstLifetime, TSecond, TSecondLifetime>(
+            ServiceKey<TFirst, TFirstLifetime> first, ServiceKey<TSecond, TSecondLifetime> second,
+            Func<TFirst, TSecond, ValueTask<T>> factory)
+            where TFirstLifetime : TLifetime
+            where TSecondLifetime : TLifetime
+        {
+            if (first == null) throw new ArgumentNullException(nameof(first));
+            if (second == null) throw new ArgumentNullException(nameof(second));
+            if (factory == null) throw new ArgumentNullException(nameof(factory));
+
             return new ServiceFactory<T, TLifetime>(this,
-                resolver => factory(resolver.Resolve(first), resolver.Resolve(second)), first, second);
+                async resolver =>
+                {
+                    var one = await resolver.Resolve(first).ConfigureAwait(false);
+                    var two = await resolver.Resolve(second).ConfigureAwait(false);
+                    return await factory(one, two).ConfigureAwait(false);
+                }, first, second);
         }
     }
 }

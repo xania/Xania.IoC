@@ -1,3 +1,4 @@
+using System.Threading.Tasks;
 using System;
 using System.Collections.Generic;
 
@@ -10,9 +11,9 @@ namespace Xania.IoC
 
     public sealed class ServiceFactory<T, TLifetime> : IDeclaredFactory where TLifetime : Transient
     {
-        private readonly Func<IResolver<TLifetime>, T> activate;
+        private readonly Func<IResolver<TLifetime>, ValueTask<T>> activate;
 
-        internal ServiceFactory(ServiceKey<T, TLifetime> key, Func<IResolver<TLifetime>, T> activate,
+        internal ServiceFactory(ServiceKey<T, TLifetime> key, Func<IResolver<TLifetime>, ValueTask<T>> activate,
             params ServiceKey[] dependencies)
         {
             Key = key;
@@ -46,6 +47,6 @@ namespace Xania.IoC
             System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
         }
 
-        public T Activate(IResolver<TLifetime> resolver) => activate(resolver);
+        public ValueTask<T> Activate(IResolver<TLifetime> resolver) => activate(resolver);
     }
 }

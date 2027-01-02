@@ -181,6 +181,14 @@ namespace Xania.IoC
             return new DiagnosticSnapshot<DependencyDiagnostic>(diagnostics);
         }
 
+        internal bool HasSingletonCycle(ServiceKey root)
+        {
+            var (registrations, positions) = CollectRegistrationChains();
+            var completed = new HashSet<(ServiceRegistry Registration, Type ServiceType)>();
+            return ValidateFrom(root, registrations, positions, completed)
+                .Any(diagnostic => diagnostic.Kind == DependencyDiagnosticKind.Cycle);
+        }
+
         private (Dictionary<object, List<ServiceRegistry>> Chains, Dictionary<ServiceRegistry, int> Positions)
             CollectRegistrationChains()
         {

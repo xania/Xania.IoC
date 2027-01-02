@@ -1,15 +1,16 @@
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 
 namespace Xania.IoC
 {
     /// <summary>Owns the disposable transients created by one resolution.</summary>
-    /// <remarks>The caller is the sole owner and must serialize access and dispose the wrapper.</remarks>
-    public sealed class Owned<T> : IDisposable
+    /// <remarks>The caller must serialize access, including through completion of async disposal.</remarks>
+    public sealed class Owned<T> : IDisposable, IAsyncDisposable
     {
-        private List<IDisposable> resources;
+        private List<object> resources;
 
-        internal Owned(T value, List<IDisposable> resources)
+        internal Owned(T value, List<object> resources)
         {
             Value = value;
             this.resources = resources;
@@ -21,28 +22,16 @@ namespace Xania.IoC
         {
             var owned = resources;
             if (owned == null) return;
-
+            OwnedResources.RequireSynchronous(owned);
             resources = null;
-            DisposeResources(owned);
+            OwnedResources.Dispose(owned);
         }
 
-        internal static void DisposeResources(List<IDisposable> resources)
+        public ValueTask DisposeAsync()
         {
-            List<Exception> errors = null;
-            for (var index = resources.Count - 1; index >= 0; index--)
-            {
-                try
-                {
-                    resources[index].Dispose();
-                }
-                catch (Exception error)
-                {
-                    if (errors == null) errors = new List<Exception>();
-                    errors.Add(error);
-                }
-            }
-
-            if (errors != null) throw new AggregateException(errors);
+            var owned = resources;
+            resources = null;
+            return owned == null ? default : OwnedResources.DisposeAsync(owned);
         }
     }
 }

@@ -1,5 +1,4 @@
 using System;
-using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
 
@@ -13,59 +12,28 @@ public class ApplicationLifetimeTests
     public async Task ConcurrentResolvesShareAnAttemptAndOnlySuccessIsCached(bool failFirstAttempt)
     {
         var timeout = TimeSpan.FromSeconds(10);
-        using var entered = new ManualResetEventSlim();
-        using var release = new ManualResetEventSlim();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var application = new LifetimeHost().CreateApplication();
         var key = new ServiceKey<object, Singleton>();
         var failure = new InvalidOperationException("First activation failed.");
-        var firstCallerName = Guid.NewGuid().ToString("N");
-        var registry = ServiceRegistry.Empty.Register(key.Bind(() =>
+        var attempts = 0;
+        var registry = ServiceRegistry.Empty.Register(key.BindAsync(async () =>
         {
-            if (Thread.CurrentThread.Name == firstCallerName)
+            if (++attempts == 1)
             {
-                entered.Set();
-                Assert.True(release.Wait(timeout));
-                if (failFirstAttempt)
-                    throw failure;
+                await release.Task;
+                if (failFirstAttempt) throw failure;
             }
-
             return new object();
         }));
 
-        var firstCompletion = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var firstCaller = new Thread(() =>
-        {
-            try
-            {
-                firstCompletion.SetResult(application.Resolve(registry, key));
-            }
-            catch (Exception exception)
-            {
-                firstCompletion.SetException(exception);
-            }
-        }) { Name = firstCallerName, IsBackground = true };
-        firstCaller.Start();
-        var first = firstCompletion.Task;
-        var waiterStarted = new TaskCompletionSource<Thread>(TaskCreationOptions.RunContinuationsAsynchronously);
-        Task<object> second;
-        try
-        {
-            Assert.True(entered.Wait(timeout));
-            second = Task.Factory.StartNew(() =>
-            {
-                waiterStarted.SetResult(Thread.CurrentThread);
-                return application.Resolve(registry, key);
-            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-
-            var waiter = await waiterStarted.Task.WaitAsync(timeout);
-            Assert.True(SpinWait.SpinUntil(
-                () => (waiter.ThreadState & ThreadState.WaitSleepJoin) != 0 || second.IsCompleted, timeout));
-            Assert.False(second.IsCompleted);
-        }
-        finally
-        {
-            release.Set();
-        }
+        var first = application.Resolve(registry, key).AsTask();
+        var second = application.Resolve(registry, key).AsTask();
+        Assert.False(first.IsCompleted);
+        Assert.False(second.IsCompleted);
+        Assert.Equal(1, attempts);
+        Assert.Throws<InvalidOperationException>(application.Dispose);
+        release.SetResult();
 
         if (failFirstAttempt)
         {
@@ -76,15 +44,17 @@ public class ApplicationLifetimeTests
         {
             var firstValue = await first.WaitAsync(timeout);
             Assert.Same(firstValue, await second.WaitAsync(timeout));
-            Assert.Same(firstValue, application.Resolve(registry, key));
+            Assert.Same(firstValue, await application.Resolve(registry, key));
         }
 
-        var cached = application.Resolve(registry, key);
-        Assert.Same(cached, application.Resolve(registry, key));
+        var cachedResolution = application.Resolve(registry, key);
+        Assert.True(cachedResolution.IsCompletedSuccessfully);
+        var cached = await cachedResolution;
+        Assert.Same(cached, await application.Resolve(registry, key));
     }
 
     [Fact]
-    public void InitializeActivatesOnlyTheSelectedSingletonAndItsDependencies()
+    public async Task InitializeActivatesOnlyTheSelectedSingletonAndItsDependencies()
     {
         var dependency = new ServiceKey<object, Singleton>();
         var selected = new ServiceKey<object, Singleton>();
@@ -107,19 +77,19 @@ public class ApplicationLifetimeTests
             .Register(unrelated.Bind(() => ++unrelatedActivations));
 
         using var application = new LifetimeHost().CreateApplication();
-        application.Initialize(registry, selected);
-        application.Initialize(registry, selected);
+        await application.Initialize(registry, selected);
+        await application.Initialize(registry, selected);
 
         Assert.Equal(1, dependencyActivations);
         Assert.Equal(1, selectedActivations);
         Assert.Equal(0, unrelatedActivations);
-        Assert.Same(value, application.Resolve(registry, selected));
+        Assert.Same(value, await application.Resolve(registry, selected));
         Assert.Equal(1, selectedActivations);
-        Assert.Equal(1, application.Resolve(registry, unrelated));
+        Assert.Equal(1, await application.Resolve(registry, unrelated));
     }
 
     [Fact]
-    public void RegistrationAndApplicationCreationLeaveSingletonActivationLazy()
+    public async Task RegistrationAndApplicationCreationLeaveSingletonActivationLazy()
     {
         var key = new ServiceKey<object, Singleton>();
         var host = new LifetimeHost();
@@ -136,15 +106,15 @@ public class ApplicationLifetimeTests
         using var second = host.CreateApplication();
         Assert.Equal(0, activations);
 
-        var instance = first.Resolve(child, key);
-        Assert.Same(instance, first.Resolve(root, key));
+        var instance = await first.Resolve(child, key);
+        Assert.Same(instance, await first.Resolve(root, key));
         Assert.Equal(1, activations);
-        Assert.NotSame(instance, second.Resolve(child, key));
+        Assert.NotSame(instance, await second.Resolve(child, key));
         Assert.Equal(2, activations);
     }
 
     [Fact]
-    public void InheritedSingletonUsesItsDefiningLayerWhenFirstRequestedFromAnOverride()
+    public async Task InheritedSingletonUsesItsDefiningLayerWhenFirstRequestedFromAnOverride()
     {
         var dependency = new ServiceKey<object, Singleton>();
         var service = new ServiceKey<object, Singleton>();
@@ -154,15 +124,15 @@ public class ApplicationLifetimeTests
         var child = root.Override(dependency, dependency.Bind(() => new object()));
 
         using var application = new LifetimeHost().CreateApplication();
-        var inherited = application.Resolve(child, service);
+        var inherited = await application.Resolve(child, service);
 
-        Assert.Same(application.Resolve(root, dependency), inherited);
-        Assert.Same(application.Resolve(root, service), inherited);
-        Assert.NotSame(application.Resolve(child, dependency), inherited);
+        Assert.Same(await application.Resolve(root, dependency), inherited);
+        Assert.Same(await application.Resolve(root, service), inherited);
+        Assert.NotSame(await application.Resolve(child, dependency), inherited);
     }
 
     [Fact]
-    public void ModulesCacheByRegistrationAndEachApplicationDisposesItsOwnInstances()
+    public async Task ModulesCacheByRegistrationAndEachApplicationDisposesItsOwnInstances()
     {
         var key = new ServiceKey<TrackedService, Singleton>();
         var factory = key.Bind(() => new TrackedService());
@@ -172,12 +142,12 @@ public class ApplicationLifetimeTests
         using var application = host.CreateApplication();
         using var otherApplication = host.CreateApplication();
 
-        var first = application.Resolve(firstModule, key);
-        var second = application.Resolve(secondModule, key);
-        var other = otherApplication.Resolve(secondModule, key);
+        var first = await application.Resolve(firstModule, key);
+        var second = await application.Resolve(secondModule, key);
+        var other = await otherApplication.Resolve(secondModule, key);
 
-        Assert.Same(first, application.Resolve(firstModule, key));
-        Assert.Same(second, application.Resolve(secondModule, key));
+        Assert.Same(first, await application.Resolve(firstModule, key));
+        Assert.Same(second, await application.Resolve(secondModule, key));
         Assert.NotSame(first, second);
         Assert.NotSame(second, other);
         Assert.Equal(0, first.DisposeCount);
@@ -189,7 +159,7 @@ public class ApplicationLifetimeTests
         Assert.Equal(1, first.DisposeCount);
         Assert.Equal(1, second.DisposeCount);
         Assert.Equal(0, other.DisposeCount);
-        Assert.Throws<ObjectDisposedException>(() => application.Resolve(firstModule, key));
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () => await application.Resolve(firstModule, key));
 
         otherApplication.Dispose();
         Assert.Equal(1, other.DisposeCount);

@@ -46,8 +46,8 @@ Register the original service once. For example, a registry with a single
 `OrderService` implements `IHandler`.
 
 ```csharp
-var handler = application.Resolve(layer, ServiceKey<IHandler, Singleton>.ByType());
-var handlers = application.Resolve(layer, ServiceKey<IHandler, Singleton>.All());
+var handler = await application.Resolve(layer, ServiceKey<IHandler, Singleton>.ByType());
+var handlers = await application.Resolve(layer, ServiceKey<IHandler, Singleton>.All());
 ```
 
 A lookup accepts registrations that live at least as long as the key's
@@ -88,21 +88,33 @@ implement the original typed template contract, and be assignable to the
 request. A request without enough type information requires a closed
 registration or an explicit closed family key.
 
-## Transient resolution
+## Resolution and disposal
 
-Call `ResolveOwned(layer, key)` on the application or an active scope and
+Await `Resolve`, `Initialize`, or `ResolveOwned`. Resolution returns a
+`ValueTask` and can complete immediately when every factory completes
+synchronously. Use `BindAsync` for factories returning `ValueTask<T>`. Both
+binding methods can participate in the same dependency graph.
+
+Await `ResolveOwned(layer, key)` on the application or an active scope and
 read the instance through `Value`. Each call activates a fresh transient
 graph using the requesting layer. If the graph needs a scoped dependency,
 resolve it through a scope.
 
 ```csharp
-using var owned = scope.ResolveOwned(layer, transientKey);
+await using var owned = await scope.ResolveOwned(layer, transientKey);
 var service = owned.Value;
 ```
 
-Dispose the wrapper before disposing any scope or application it borrows
-from. The wrapper disposes the transient resources in reverse activation
-order. The scope and application retain ownership of their own resources.
+The wrapper owns only the transient resources created during its resolution.
+The scope and application retain ownership of their own resources. Each owner
+disposes its resources once, with no guaranteed disposal order. A component's
+cleanup must be idempotent and must work even if its dependencies have already
+been disposed.
+
+Use `DisposeAsync` or `await using` to prefer asynchronous cleanup where available.
+`Dispose` rejects owners with async-only resources before starting cleanup, so
+the caller can retry with `DisposeAsync`. Serialize scope and wrapper operations
+through completion of any await. Repeated disposal calls are no-ops.
 Transient factories should create a new instance each time and transfer
 ownership of disposable reference types they create and return. Transient
 resolution rejects disposable structs, including structs returned as
@@ -152,6 +164,21 @@ The registry passes the closed service's type arguments to the template
 in order. Template constraints and its factory interface are checked when
 the registry needs that closure. Registry validation inspects closures
 reachable from regular registrations through their declared dependencies.
+
+## Async resolution benchmark
+
+Run the standalone benchmark in Release mode to compare retained singleton
+resolution, a fresh entirely synchronous graph, and a graph with a genuinely
+asynchronous factory. An optional argument sets iterations per case.
+
+```powershell
+dotnet run --project benchmarks/Xania.IoC.AsyncBenchmarks -c Release -- 100000
+```
+
+The benchmark warms each case, measures wall-clock throughput and uses
+process-wide managed allocation counters so allocations after asynchronous
+thread switches are included. Run on an otherwise idle machine; measurements
+are indicative, not an acceptance threshold.
 
 ## Build and test
 

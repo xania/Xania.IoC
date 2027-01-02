@@ -1,3 +1,4 @@
+using System.Threading.Tasks;
 namespace Xania.IoC
 {
     // A more derived marker can be used wherever a shorter lifetime is allowed.
@@ -19,7 +20,7 @@ namespace Xania.IoC
 
     public interface IResolver<TLifetime> where TLifetime : Transient
     {
-        T Resolve<T, TDependencyLifetime>(ServiceKey<T, TDependencyLifetime> key)
+        ValueTask<T> Resolve<T, TDependencyLifetime>(ServiceKey<T, TDependencyLifetime> key)
             where TDependencyLifetime : TLifetime;
     }
 }

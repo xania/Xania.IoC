@@ -1,3 +1,4 @@
+using System.Threading.Tasks;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -36,26 +37,26 @@ public class AssignableResolutionTests
     }
 
     [Fact]
-    public void ConcreteRegistrationUsesClrAssignabilityAndOriginalSingleton()
+    public async Task ConcreteRegistrationUsesClrAssignabilityAndOriginalSingleton()
     {
         var original = new ServiceKey<Service, Singleton>();
         var layer = ServiceRegistry.Empty.Register(original.Bind(() => new Service()));
         using var application = new LifetimeHost().CreateApplication();
-        var service = application.Resolve(layer, original);
+        var service = await application.Resolve(layer, original);
 
-        Assert.Same(service, application.Resolve(layer, ServiceKey<Service, Singleton>.ByType()));
-        Assert.Same(service, application.Resolve(layer, ServiceKey<IInherited, Singleton>.ByType()));
-        Assert.Same(service, application.Resolve(layer, ServiceKey<IHandler<Derived>, Singleton>.ByType()));
-        Assert.Same(service, application.Resolve(layer, ServiceKey<IProducer<Base>, Singleton>.ByType()));
-        Assert.Same(service, application.Resolve(layer, ServiceKey<IProducer<IProducer<Base>>, Singleton>.ByType()));
-        Assert.Same(service, Assert.Single(application.Resolve(layer, ServiceKey<IProducer<Base>, Singleton>.All())));
+        Assert.Same(service, await application.Resolve(layer, ServiceKey<Service, Singleton>.ByType()));
+        Assert.Same(service, await application.Resolve(layer, ServiceKey<IInherited, Singleton>.ByType()));
+        Assert.Same(service, await application.Resolve(layer, ServiceKey<IHandler<Derived>, Singleton>.ByType()));
+        Assert.Same(service, await application.Resolve(layer, ServiceKey<IProducer<Base>, Singleton>.ByType()));
+        Assert.Same(service, await application.Resolve(layer, ServiceKey<IProducer<IProducer<Base>>, Singleton>.ByType()));
+        Assert.Same(service, Assert.Single(await application.Resolve(layer, ServiceKey<IProducer<Base>, Singleton>.All())));
         Assert.Equal(ServiceResolutionKind.NotFound, layer.Inspect(ServiceKey<IInvariant<Base>, Singleton>.ByType()).Kind);
         Assert.Equal(ServiceResolutionKind.NotFound, layer.Inspect(ServiceKey<IProducer<ValueType>, Singleton>.ByType()).Kind);
         Assert.Equal(ServiceResolutionKind.NotFound, layer.Inspect(ServiceKey<IHandler<int>, Singleton>.ByType()).Kind);
     }
 
     [Fact]
-    public void ExactWinsAcrossLayersInBothVarianceDirections()
+    public async Task ExactWinsAcrossLayersInBothVarianceDirections()
     {
         var handler = new ServiceKey<IHandler<Derived>, Singleton>();
         var producer = new ServiceKey<IProducer<Base>, Singleton>();
@@ -69,24 +70,24 @@ public class AssignableResolutionTests
         var newest = child.Register(new ServiceKey<IProducer<Base>, Singleton>().Bind(() => nearest));
         using var application = new LifetimeHost().CreateApplication();
 
-        Assert.Same(exact, application.Resolve(child, ServiceKey<IHandler<Derived>, Singleton>.ByType()));
-        Assert.Same(exact, application.Resolve(child, ServiceKey<IProducer<Base>, Singleton>.ByType()));
-        Assert.Same(nearest, application.Resolve(newest, ServiceKey<IProducer<Base>, Singleton>.ByType()));
-        Assert.Same(fallback, application.Resolve(child, fallbackProducer));
+        Assert.Same(exact, await application.Resolve(child, ServiceKey<IHandler<Derived>, Singleton>.ByType()));
+        Assert.Same(exact, await application.Resolve(child, ServiceKey<IProducer<Base>, Singleton>.ByType()));
+        Assert.Same(nearest, await application.Resolve(newest, ServiceKey<IProducer<Base>, Singleton>.ByType()));
+        Assert.Same(fallback, await application.Resolve(child, fallbackProducer));
 
         var fallbackOnly = ServiceRegistry.Empty.Register(fallbackHandler.Bind(() => fallback))
             .Register(fallbackProducer.Bind(() => fallback));
-        Assert.Same(fallback, application.Resolve(fallbackOnly, ServiceKey<IHandler<Derived>, Singleton>.ByType()));
-        Assert.Same(fallback, application.Resolve(fallbackOnly, ServiceKey<IProducer<Base>, Singleton>.ByType()));
+        Assert.Same(fallback, await application.Resolve(fallbackOnly, ServiceKey<IHandler<Derived>, Singleton>.ByType()));
+        Assert.Same(fallback, await application.Resolve(fallbackOnly, ServiceKey<IProducer<Base>, Singleton>.ByType()));
         var nearerFallback = fallbackOnly.Register(new ServiceKey<Service, Singleton>().Bind(() => nearest));
-        Assert.Same(nearest, application.Resolve(nearerFallback, ServiceKey<IProducer<Base>, Singleton>.ByType()));
+        Assert.Same(nearest, await application.Resolve(nearerFallback, ServiceKey<IProducer<Base>, Singleton>.ByType()));
         var missing = ServiceKey<IInvariant<Base>, Singleton>.ByType();
         Assert.Equal(ServiceResolutionKind.NotFound, fallbackOnly.Inspect(missing).Kind);
-        Assert.Throws<InvalidOperationException>(() => application.Resolve(fallbackOnly, missing));
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await application.Resolve(fallbackOnly, missing));
     }
 
     [Fact]
-    public void CollectionsIncludeEffectiveRegistrationsInLayerOrder()
+    public async Task CollectionsIncludeEffectiveRegistrationsInLayerOrder()
     {
         var first = new ServiceKey<Service, Singleton>();
         var second = new ServiceKey<Service, Singleton>();
@@ -103,12 +104,12 @@ public class AssignableResolutionTests
 
         var selection = child.Inspect(lookup);
         Assert.Equal(new object[] { first, third, second }, selection.Candidates.Select(candidate => candidate.RegistrationIdentity));
-        Assert.Equal(new IProducer<Base>[] { firstValue, thirdValue, secondValue }, scope.Resolve(child, lookup));
-        Assert.Empty(scope.Resolve(ServiceRegistry.Empty, lookup));
+        Assert.Equal(new IProducer<Base>[] { firstValue, thirdValue, secondValue }, await scope.Resolve(child, lookup));
+        Assert.Empty(await scope.Resolve(ServiceRegistry.Empty, lookup));
     }
 
     [Fact]
-    public void CompatibleDependenciesUseOriginalScopeAndTransientOwnership()
+    public async Task CompatibleDependenciesUseOriginalScopeAndTransientOwnership()
     {
         var scoped = new ServiceKey<Service, Scoped>();
         var transient = new ServiceKey<DisposableService, Transient>();
@@ -120,14 +121,14 @@ public class AssignableResolutionTests
         using var application = new LifetimeHost().CreateApplication();
         using var scope = application.CreateScope();
         using var otherScope = application.CreateScope();
-        using var first = scope.ResolveOwned(child, consumer);
-        using var second = scope.ResolveOwned(child, consumer);
+        using var first = await scope.ResolveOwned(child, consumer);
+        using var second = await scope.ResolveOwned(child, consumer);
 
         Assert.Empty(child.Validate());
-        Assert.Same(scope.Resolve(child, scoped), first.Value.Handlers[1]);
-        Assert.Same(first.Value.Handlers[1], scope.Resolve(child, ServiceKey<IHandler<Derived>, Scoped>.ByType()));
-        Assert.NotSame(scope.Resolve(root, scoped), first.Value.Handlers[1]);
-        Assert.NotSame(otherScope.Resolve(child, scoped), first.Value.Handlers[1]);
+        Assert.Same(await scope.Resolve(child, scoped), first.Value.Handlers[1]);
+        Assert.Same(first.Value.Handlers[1], await scope.Resolve(child, ServiceKey<IHandler<Derived>, Scoped>.ByType()));
+        Assert.NotSame(await scope.Resolve(root, scoped), first.Value.Handlers[1]);
+        Assert.NotSame(await otherScope.Resolve(child, scoped), first.Value.Handlers[1]);
         var owned = Assert.IsType<DisposableService>(first.Value.Handlers[0]);
         Assert.NotSame(owned, second.Value.Handlers[0]);
         first.Dispose();
@@ -136,7 +137,7 @@ public class AssignableResolutionTests
     }
 
     [Fact]
-    public void DisposableStructProjectionsPreserveCachedBoxesAndOwnership()
+    public async Task DisposableStructProjectionsPreserveCachedBoxesAndOwnership()
     {
         var singleton = new ServiceKey<DisposableValue, Singleton>();
         var scoped = new ServiceKey<DisposableValue, Scoped>();
@@ -152,13 +153,13 @@ public class AssignableResolutionTests
         using var application = new LifetimeHost().CreateApplication();
         using var scope = application.CreateScope();
 
-        var singletonBox = application.Resolve(child, singletonLookup);
-        Assert.Same(singletonBox, application.Resolve(child, ServiceKey<object, Singleton>.ByType()));
-        Assert.Same(singletonBox, scope.Resolve(child, forward));
-        var scopedBox = scope.Resolve(layer, scopedLookup);
-        Assert.Same(scopedBox, scope.Resolve(layer, scopedLookup));
-        Assert.Same(scopedBox, scope.Resolve(layer, ServiceKey<object, Scoped>.ByType()));
-        Assert.Collection(scope.Resolve(layer, ServiceKey<IDisposable, Scoped>.All()),
+        var singletonBox = await application.Resolve(child, singletonLookup);
+        Assert.Same(singletonBox, await application.Resolve(child, ServiceKey<object, Singleton>.ByType()));
+        Assert.Same(singletonBox, await scope.Resolve(child, forward));
+        var scopedBox = await scope.Resolve(layer, scopedLookup);
+        Assert.Same(scopedBox, await scope.Resolve(layer, scopedLookup));
+        Assert.Same(scopedBox, await scope.Resolve(layer, ServiceKey<object, Scoped>.ByType()));
+        Assert.Collection(await scope.Resolve(layer, ServiceKey<IDisposable, Scoped>.All()),
             value => Assert.Same(scopedBox, value), value => Assert.Same(singletonBox, value));
 
         scope.Dispose();
@@ -251,19 +252,19 @@ public class AssignableResolutionTests
     }
 
     [Fact]
-    public void OpenLookupInfersParametersAlongsideFixedCovariantArguments()
+    public async Task OpenLookupInfersParametersAlongsideFixedCovariantArguments()
     {
         var family = new OpenGenericKey<Scoped>(typeof(Adapter<>));
         var layer = ServiceRegistry.Empty.Register(family, typeof(AdapterTemplate<>));
         using var application = new LifetimeHost().CreateApplication();
         using var scope = application.CreateScope();
-        var original = scope.Resolve(layer, family.Close<Adapter<string>>());
+        var original = await scope.Resolve(layer, family.Close<Adapter<string>>());
 
-        Assert.Same(original, scope.Resolve(layer, ServiceKey<IPair<string, object>, Scoped>.ByType()));
-        Assert.Same(original, Assert.Single(scope.Resolve(layer, ServiceKey<IPair<string, object>, Scoped>.All())));
+        Assert.Same(original, await scope.Resolve(layer, ServiceKey<IPair<string, object>, Scoped>.ByType()));
+        Assert.Same(original, Assert.Single(await scope.Resolve(layer, ServiceKey<IPair<string, object>, Scoped>.All())));
         Assert.Equal(ServiceResolutionKind.NotFound,
             layer.Inspect(ServiceKey<IPair<string, Derived>, Scoped>.ByType()).Kind);
-        Assert.Empty(scope.Resolve(layer, ServiceKey<IPair<string, Derived>, Scoped>.All()));
+        Assert.Empty(await scope.Resolve(layer, ServiceKey<IPair<string, Derived>, Scoped>.All()));
     }
 
     public sealed class Echo<T> : IPair<T, T>, IReversedPair<T, T>, IVariantPair<T, T> { }
@@ -275,25 +276,25 @@ public class AssignableResolutionTests
     }
 
     [Fact]
-    public void OpenLookupUsesInvariantBindingBeforeRepeatedCovariantArguments()
+    public async Task OpenLookupUsesInvariantBindingBeforeRepeatedCovariantArguments()
     {
         var family = new OpenGenericKey<Scoped>(typeof(Echo<>));
         var layer = ServiceRegistry.Empty.Register(family, typeof(EchoTemplate<>));
         using var application = new LifetimeHost().CreateApplication();
         using var scope = application.CreateScope();
-        var original = scope.Resolve(layer, family.Close<Echo<string>>());
+        var original = await scope.Resolve(layer, family.Close<Echo<string>>());
 
-        Assert.Same(original, scope.Resolve(layer, ServiceKey<IPair<string, object>, Scoped>.ByType()));
-        Assert.Same(original, Assert.Single(scope.Resolve(layer, ServiceKey<IPair<string, object>, Scoped>.All())));
-        Assert.Same(original, scope.Resolve(layer, ServiceKey<IReversedPair<object, string>, Scoped>.ByType()));
-        Assert.Same(original, Assert.Single(scope.Resolve(layer, ServiceKey<IReversedPair<object, string>, Scoped>.All())));
+        Assert.Same(original, await scope.Resolve(layer, ServiceKey<IPair<string, object>, Scoped>.ByType()));
+        Assert.Same(original, Assert.Single(await scope.Resolve(layer, ServiceKey<IPair<string, object>, Scoped>.All())));
+        Assert.Same(original, await scope.Resolve(layer, ServiceKey<IReversedPair<object, string>, Scoped>.ByType()));
+        Assert.Same(original, Assert.Single(await scope.Resolve(layer, ServiceKey<IReversedPair<object, string>, Scoped>.All())));
 
         Assert.Equal(ServiceResolutionKind.NotFound,
             layer.Inspect(ServiceKey<IPair<object, string>, Scoped>.ByType()).Kind);
-        Assert.Empty(scope.Resolve(layer, ServiceKey<IPair<object, string>, Scoped>.All()));
+        Assert.Empty(await scope.Resolve(layer, ServiceKey<IPair<object, string>, Scoped>.All()));
         Assert.Equal(ServiceResolutionKind.NotFound,
             layer.Inspect(ServiceKey<IReversedPair<string, object>, Scoped>.ByType()).Kind);
-        Assert.Empty(scope.Resolve(layer, ServiceKey<IReversedPair<string, object>, Scoped>.All()));
+        Assert.Empty(await scope.Resolve(layer, ServiceKey<IReversedPair<string, object>, Scoped>.All()));
     }
 
     [Fact]
@@ -309,23 +310,23 @@ public class AssignableResolutionTests
     }
 
     [Fact]
-    public void OpenLookupClosesNestedInheritedShapesAndHonorsConstraints()
+    public async Task OpenLookupClosesNestedInheritedShapesAndHonorsConstraints()
     {
         var family = new OpenGenericKey<Scoped>(typeof(Child<>));
         var layer = ServiceRegistry.Empty.Register(family, typeof(Template<>));
         using var application = new LifetimeHost().CreateApplication();
         using var scope = application.CreateScope();
-        var exact = scope.Resolve(layer, ServiceKey<Child<Derived>, Scoped>.ByType());
+        var exact = await scope.Resolve(layer, ServiceKey<Child<Derived>, Scoped>.ByType());
 
-        Assert.Same(exact, scope.Resolve(layer, ServiceKey<Parent<Derived>, Scoped>.ByType()));
-        Assert.Same(exact, scope.Resolve(layer, ServiceKey<IProducer<IReadOnlyList<Derived>>, Scoped>.ByType()));
-        Assert.Same(exact, scope.Resolve(layer, family.Close<Child<Derived>>()));
+        Assert.Same(exact, await scope.Resolve(layer, ServiceKey<Parent<Derived>, Scoped>.ByType()));
+        Assert.Same(exact, await scope.Resolve(layer, ServiceKey<IProducer<IReadOnlyList<Derived>>, Scoped>.ByType()));
+        Assert.Same(exact, await scope.Resolve(layer, family.Close<Child<Derived>>()));
         Assert.Equal(ServiceResolutionKind.NotFound,
             layer.Inspect(ServiceKey<IProducer<IReadOnlyList<int>>, Scoped>.ByType()).Kind);
     }
 
     [Fact]
-    public void IncompatibleOpenFamilyDoesNotHideParentExactMatch()
+    public async Task IncompatibleOpenFamilyDoesNotHideParentExactMatch()
     {
         var exact = new ServiceKey<Child<Derived>, Scoped>();
         var expected = new Child<Derived>();
@@ -334,7 +335,7 @@ public class AssignableResolutionTests
         using var application = new LifetimeHost().CreateApplication();
         using var scope = application.CreateScope();
 
-        Assert.Same(expected, scope.Resolve(layer, ServiceKey<Child<Derived>, Scoped>.ByType()));
+        Assert.Same(expected, await scope.Resolve(layer, ServiceKey<Child<Derived>, Scoped>.ByType()));
     }
 
     private sealed record Consumer(IReadOnlyList<IHandler<Derived>> Handlers);
