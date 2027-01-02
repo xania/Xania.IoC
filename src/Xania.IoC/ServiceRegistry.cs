@@ -242,8 +242,7 @@ namespace Xania.IoC
                         var kind = selection.Kind == ServiceResolutionKind.Ambiguous
                             ? DependencyDiagnosticKind.AmbiguousDependency
                             : DependencyDiagnosticKind.MissingDependency;
-                        var endpoint = new DependencyPathEntry(current,
-                            selection.Candidates.Select(candidate => candidate.Registration));
+                        var endpoint = new DependencyPathEntry(current, Array.Empty<ServiceRegistry>());
                         yield return new DependencyDiagnostic(kind, path, endpoint, selection);
                     }
                     else

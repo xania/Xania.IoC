@@ -94,7 +94,9 @@ namespace Xania.IoC
                 return bindings[parameter] == requested;
             }
 
-            if (shape == requested)
+            // Fixed arguments contribute no bindings. Check them through CLR assignability
+            // after closing the service, when the enclosing parameter's variance applies.
+            if (!shape.ContainsGenericParameters || shape == requested)
                 return true;
             if (shape.IsArray && requested.IsArray && shape.GetArrayRank() == requested.GetArrayRank())
                 return BindArguments(shape.GetElementType(), requested.GetElementType(), parameters, bindings);

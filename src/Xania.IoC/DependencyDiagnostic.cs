@@ -45,7 +45,7 @@ namespace Xania.IoC
 
         /// <summary>
         /// Registration layers from the effective factory back to the original registration.
-        /// Empty when the key is missing.
+        /// Empty when the endpoint has no resolved registration.
         /// </summary>
         public IReadOnlyList<ServiceRegistry> RegistrationChain { get; }
     }

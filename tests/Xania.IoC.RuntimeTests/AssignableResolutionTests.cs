@@ -13,6 +13,7 @@ public class AssignableResolutionTests
     public interface IHandler<in T> { }
     public interface IProducer<out T> { }
     public interface IInvariant<T> { }
+    public interface IPair<T, out TResult> { }
     public interface IInherited : IHandler<Base> { }
     public class Service : IInherited, IProducer<Derived>, IInvariant<Derived>,
         IProducer<int>, IProducer<IProducer<Derived>> { }
@@ -224,6 +225,43 @@ public class AssignableResolutionTests
         var diagnostic = Assert.Single(graph.Validate());
         Assert.Equal(DependencyDiagnosticKind.AmbiguousDependency, diagnostic.Kind);
         Assert.Equal(ServiceResolutionKind.Ambiguous, diagnostic.Resolution.Kind);
+        Assert.Equal(result.Candidates.Select(candidate => candidate.ServiceType),
+            diagnostic.Resolution.Candidates.Select(candidate => candidate.ServiceType));
+        Assert.Collection(diagnostic.Path,
+            entry =>
+            {
+                Assert.Same(consumer, entry.Key);
+                Assert.Same(graph, Assert.Single(entry.RegistrationChain));
+            },
+            entry =>
+            {
+                Assert.Same(request, entry.Key);
+                Assert.Empty(entry.RegistrationChain);
+            });
+    }
+
+    public sealed class Adapter<T> : IPair<T, Base> { }
+
+    public sealed class AdapterTemplate<T> : IOpenGenericFactory<Adapter<T>, Scoped>
+    {
+        public ServiceFactory<Adapter<T>, Scoped> Bind(ServiceKey<Adapter<T>, Scoped> key) =>
+            key.Bind(() => new Adapter<T>());
+    }
+
+    [Fact]
+    public void OpenLookupInfersParametersAlongsideFixedCovariantArguments()
+    {
+        var family = new OpenGenericKey<Scoped>(typeof(Adapter<>));
+        var layer = ServiceRegistry.Empty.Register(family, typeof(AdapterTemplate<>));
+        using var application = new LifetimeHost().CreateApplication();
+        using var scope = application.CreateScope();
+        var original = scope.Resolve(layer, family.Close<Adapter<string>>());
+
+        Assert.Same(original, scope.Resolve(layer, ServiceKey<IPair<string, object>, Scoped>.ByType()));
+        Assert.Same(original, Assert.Single(scope.Resolve(layer, ServiceKey<IPair<string, object>, Scoped>.All())));
+        Assert.Equal(ServiceResolutionKind.NotFound,
+            layer.Inspect(ServiceKey<IPair<string, Derived>, Scoped>.ByType()).Kind);
+        Assert.Empty(scope.Resolve(layer, ServiceKey<IPair<string, Derived>, Scoped>.All()));
     }
 
     [Fact]
