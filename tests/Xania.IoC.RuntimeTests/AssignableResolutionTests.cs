@@ -14,6 +14,8 @@ public class AssignableResolutionTests
     public interface IProducer<out T> { }
     public interface IInvariant<T> { }
     public interface IPair<T, out TResult> { }
+    public interface IReversedPair<out TResult, T> { }
+    public interface IVariantPair<out T, out TResult> { }
     public interface IInherited : IHandler<Base> { }
     public class Service : IInherited, IProducer<Derived>, IInvariant<Derived>,
         IProducer<int>, IProducer<IProducer<Derived>> { }
@@ -262,6 +264,48 @@ public class AssignableResolutionTests
         Assert.Equal(ServiceResolutionKind.NotFound,
             layer.Inspect(ServiceKey<IPair<string, Derived>, Scoped>.ByType()).Kind);
         Assert.Empty(scope.Resolve(layer, ServiceKey<IPair<string, Derived>, Scoped>.All()));
+    }
+
+    public sealed class Echo<T> : IPair<T, T>, IReversedPair<T, T>, IVariantPair<T, T> { }
+
+    public sealed class EchoTemplate<T> : IOpenGenericFactory<Echo<T>, Scoped>
+    {
+        public ServiceFactory<Echo<T>, Scoped> Bind(ServiceKey<Echo<T>, Scoped> key) =>
+            key.Bind(() => new Echo<T>());
+    }
+
+    [Fact]
+    public void OpenLookupUsesInvariantBindingBeforeRepeatedCovariantArguments()
+    {
+        var family = new OpenGenericKey<Scoped>(typeof(Echo<>));
+        var layer = ServiceRegistry.Empty.Register(family, typeof(EchoTemplate<>));
+        using var application = new LifetimeHost().CreateApplication();
+        using var scope = application.CreateScope();
+        var original = scope.Resolve(layer, family.Close<Echo<string>>());
+
+        Assert.Same(original, scope.Resolve(layer, ServiceKey<IPair<string, object>, Scoped>.ByType()));
+        Assert.Same(original, Assert.Single(scope.Resolve(layer, ServiceKey<IPair<string, object>, Scoped>.All())));
+        Assert.Same(original, scope.Resolve(layer, ServiceKey<IReversedPair<object, string>, Scoped>.ByType()));
+        Assert.Same(original, Assert.Single(scope.Resolve(layer, ServiceKey<IReversedPair<object, string>, Scoped>.All())));
+
+        Assert.Equal(ServiceResolutionKind.NotFound,
+            layer.Inspect(ServiceKey<IPair<object, string>, Scoped>.ByType()).Kind);
+        Assert.Empty(scope.Resolve(layer, ServiceKey<IPair<object, string>, Scoped>.All()));
+        Assert.Equal(ServiceResolutionKind.NotFound,
+            layer.Inspect(ServiceKey<IReversedPair<string, object>, Scoped>.ByType()).Kind);
+        Assert.Empty(scope.Resolve(layer, ServiceKey<IReversedPair<string, object>, Scoped>.All()));
+    }
+
+    [Fact]
+    public void RepeatedVariantArgumentsWithoutAnInvariantAnchorDoNotChooseArbitrarily()
+    {
+        var family = new OpenGenericKey<Scoped>(typeof(Echo<>));
+        var layer = ServiceRegistry.Empty.Register(family, typeof(EchoTemplate<>));
+
+        Assert.Equal(ServiceResolutionKind.NotFound,
+            layer.Inspect(ServiceKey<IVariantPair<string, object>, Scoped>.ByType()).Kind);
+        Assert.Equal(ServiceResolutionKind.Resolved,
+            layer.Inspect(ServiceKey<IVariantPair<string, string>, Scoped>.ByType()).Kind);
     }
 
     [Fact]

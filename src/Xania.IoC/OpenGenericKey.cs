@@ -73,7 +73,7 @@ namespace Xania.IoC
                     continue;
 
                 var bindings = new Type[parameters.Length];
-                if (BindArguments(shape, request, parameters, bindings) && bindings.All(type => type != null))
+                if (BindProjectedArguments(shape, request, parameters, bindings) && bindings.All(type => type != null))
                     yield return bindings;
             }
         }
@@ -84,11 +84,41 @@ namespace Xania.IoC
                 yield return parent;
         }
 
-        private static bool BindArguments(Type shape, Type requested, Type[] parameters, Type[] bindings)
+        private static bool BindProjectedArguments(Type shape, Type requested, Type[] parameters, Type[] bindings)
+        {
+            var shapes = shape.GetGenericArguments();
+            var arguments = requested.GetGenericArguments();
+            var declared = shape.GetGenericTypeDefinition().GetGenericArguments();
+
+            // Invariance determines the exact type argument, irrespective of the
+            // order in which the projected generic parameters are declared.
+            for (var index = 0; index < shapes.Length; index++)
+                if ((declared[index].GenericParameterAttributes & GenericParameterAttributes.VarianceMask)
+                    == GenericParameterAttributes.None &&
+                    !BindArguments(shapes[index], arguments[index], parameters, bindings, null))
+                    return false;
+
+            var anchored = bindings.Select(type => type != null).ToArray();
+            // A variant position may infer an otherwise unbound argument, but
+            // cannot override an invariant binding. CLR assignability checks
+            // the projected variant relationships after closing the service.
+            for (var index = 0; index < shapes.Length; index++)
+                if ((declared[index].GenericParameterAttributes & GenericParameterAttributes.VarianceMask)
+                    != GenericParameterAttributes.None &&
+                    !BindArguments(shapes[index], arguments[index], parameters, bindings, anchored))
+                    return false;
+
+            return true;
+        }
+
+        private static bool BindArguments(Type shape, Type requested, Type[] parameters, Type[] bindings,
+            bool[] anchored)
         {
             var parameter = Array.IndexOf(parameters, shape);
             if (parameter >= 0)
             {
+                if (anchored != null && anchored[parameter])
+                    return true;
                 if (bindings[parameter] == null)
                     bindings[parameter] = requested;
                 return bindings[parameter] == requested;
@@ -99,15 +129,15 @@ namespace Xania.IoC
             if (!shape.ContainsGenericParameters || shape == requested)
                 return true;
             if (shape.IsArray && requested.IsArray && shape.GetArrayRank() == requested.GetArrayRank())
-                return BindArguments(shape.GetElementType(), requested.GetElementType(), parameters, bindings);
+                return BindArguments(shape.GetElementType(), requested.GetElementType(), parameters, bindings, anchored);
             if (!shape.IsGenericType || !requested.IsGenericType ||
                 shape.GetGenericTypeDefinition() != requested.GetGenericTypeDefinition())
-                return false;
+                return anchored != null;
 
             var shapes = shape.GetGenericArguments();
             var arguments = requested.GetGenericArguments();
             for (var index = 0; index < shapes.Length; index++)
-                if (!BindArguments(shapes[index], arguments[index], parameters, bindings))
+                if (!BindArguments(shapes[index], arguments[index], parameters, bindings, anchored))
                     return false;
             return true;
         }
