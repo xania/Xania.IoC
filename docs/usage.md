@@ -43,6 +43,25 @@ The [program](../tests/PackageConsumption/AspNetCore/Program.cs) uses
 Core framework reference and the dependency on the core package reach the
 application without adding direct references to either.
 
+### Framework service lookup
+
+Keep unrestricted framework service lookup in host code. Pass the framework's
+provider to `UnsafeServiceProviderAdapter` from `Xania.IoC.AspNetCore`.
+
+```csharp
+using Xania.IoC.AspNetCore;
+
+var host = new UnsafeServiceProviderAdapter(app.Services);
+await using var scope = host.CreateAsyncScope();
+var services = new UnsafeServiceProviderAdapter(scope.ServiceProvider);
+var service = services.GetService(typeof(MyScopedService));
+```
+
+The application owns `app.Services`. The caller owns the scope, and disposing it
+releases the scoped and disposable transient services the framework created
+within it. Typed Xania factories continue to receive their declared dependency
+values.
+
 ## Typed factories
 
 The [core program](../tests/PackageConsumption/Core/Program.cs) binds a scoped

@@ -3,12 +3,58 @@ using System.IO;
 using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.Extensions.DependencyInjection;
+using Xania.IoC.AspNetCore;
 using Xunit;
 
 namespace Xania.IoC.CompilationTests;
 
 public class CompositionTests
 {
+    [Fact]
+    public void HostCanUseUnsafeAdapter()
+    {
+        Assert.Empty(CompileWithAdapter("""
+            class Host
+            {
+                void Lookup(IServiceProvider provider)
+                {
+                    using var scope = new UnsafeServiceProviderAdapter(provider).CreateAsyncScope();
+                    _ = new UnsafeServiceProviderAdapter(scope.ServiceProvider).GetService(typeof(string));
+                }
+            }
+            """));
+    }
+
+    [Theory]
+    [InlineData("Singleton")]
+    [InlineData("Scoped")]
+    [InlineData("Transient")]
+    public void SafeFactoryReceivesNoFrameworkCapabilities(string lifetime)
+    {
+        var errors = CompileWithAdapter($$"""
+            class Factory
+            {
+                void Bind(ServiceKey<object, {{lifetime}}> key, ServiceKey<string, {{lifetime}}> dependency)
+                {
+                    key.Bind((IServiceProvider provider) => provider.GetService(typeof(string))!);
+                    key.Bind(dependency, (string value, UnsafeServiceProviderAdapter adapter) => adapter.CreateAsyncScope());
+                    key.Bind(dependency, value => new UnsafeServiceProviderAdapter(value));
+                }
+
+                void Read(IResolver<{{lifetime}}> resolver)
+                {
+                    _ = resolver.GetService(typeof(string));
+                    _ = resolver.CreateAsyncScope();
+                    _ = new UnsafeServiceProviderAdapter(resolver);
+                }
+            }
+            """);
+
+        Assert.Equal(["CS1593", "CS1593", "CS1503", "CS1061", "CS1061", "CS1503"],
+            errors.Select(error => error.Id));
+    }
+
     [Theory]
     [InlineData("Singleton", "Scoped", false)]
     [InlineData("Singleton", "Transient", false)]
@@ -282,5 +328,13 @@ public class CompositionTests
 
     private static Diagnostic[] Compile(string source) =>
         Consumer.AddSyntaxTrees(CSharpSyntaxTree.ParseText("using Xania.IoC;\n" + source))
+            .GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
+
+    private static Diagnostic[] CompileWithAdapter(string source) =>
+        Consumer.AddReferences(
+                MetadataReference.CreateFromFile(typeof(IServiceProvider).Assembly.Location),
+                MetadataReference.CreateFromFile(typeof(UnsafeServiceProviderAdapter).Assembly.Location),
+                MetadataReference.CreateFromFile(typeof(AsyncServiceScope).Assembly.Location))
+            .AddSyntaxTrees(CSharpSyntaxTree.ParseText("using System; using Xania.IoC; using Xania.IoC.AspNetCore;\n" + source))
             .GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
 }
