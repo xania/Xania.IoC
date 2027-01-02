@@ -43,6 +43,32 @@ The [program](../tests/PackageConsumption/AspNetCore/Program.cs) uses
 Core framework reference and the dependency on the core package reach the
 application without adding direct references to either.
 
+### Branch registrations and request scopes
+
+Call `builder.Services.AddXaniaApplication()` before building the host. Derive
+each branch's immutable registry from a common registry to share inherited
+singleton registrations. Install the request lifetime before downstream
+middleware uses it.
+
+```csharp
+app.Map("/left", branch =>
+{
+    branch.UseXaniaBranch(leftRegistrations);
+    branch.Run(async context =>
+    {
+        var request = context.Features.Get<XaniaRequestLifetime>()!;
+        var message = await request.Scope.Resolve(request.Registrations, messageKey);
+        await context.Response.WriteAsync(message);
+    });
+});
+```
+
+Use the feature's scope serially within a request. Branch middleware disposes the
+scope asynchronously when downstream execution ends, including on failure.
+ASP.NET Core continues to own its request provider and disposes the Xania
+application lifetime with the host. Dispose the host asynchronously when it
+owns asynchronous resources.
+
 ### Framework service lookup
 
 Keep unrestricted framework service lookup in host code. Pass the framework's

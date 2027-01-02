@@ -17,7 +17,10 @@ namespace Xania.IoC
     }
 
     /// <summary>Owns scoped instances across the registration layers used for resolution.</summary>
-    /// <remarks>The host must serialize calls to this lifetime and its application and nested scopes through completion of each await.</remarks>
+    /// <remarks>
+    /// Use each scope serially through completion of each await. Independent scopes created by
+    /// <see cref="ApplicationLifetime"/> can run concurrently. Dispose the application after its scopes finish.
+    /// </remarks>
     public interface IScopeLifetime : IDisposable, IAsyncDisposable
     {
         IScopeLifetime CreateScope();
