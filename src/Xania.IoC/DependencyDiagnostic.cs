@@ -6,21 +6,26 @@ namespace Xania.IoC
     public enum DependencyDiagnosticKind
     {
         MissingDependency,
-        Cycle
+        Cycle,
+        AmbiguousDependency
     }
 
     /// <summary>An invalid path through the effective dependency graph.</summary>
     public sealed class DependencyDiagnostic
     {
         internal DependencyDiagnostic(DependencyDiagnosticKind kind,
-            IEnumerable<DependencyPathEntry> prefix, DependencyPathEntry endpoint)
+            IEnumerable<DependencyPathEntry> prefix, DependencyPathEntry endpoint, ServiceResolution resolution = null)
         {
             Kind = kind;
+            Resolution = resolution;
             var path = new List<DependencyPathEntry>(prefix) { endpoint };
             Path = new DiagnosticSnapshot<DependencyPathEntry>(path);
         }
 
         public DependencyDiagnosticKind Kind { get; }
+
+        /// <summary>The type lookup result, when the endpoint is a type lookup.</summary>
+        public ServiceResolution Resolution { get; }
 
         /// <summary>Starts at a registered service and ends at the missing or repeated key.</summary>
         public IReadOnlyList<DependencyPathEntry> Path { get; }
@@ -40,7 +45,7 @@ namespace Xania.IoC
 
         /// <summary>
         /// Registration layers from the effective factory back to the original registration.
-        /// Empty when the key is missing.
+        /// Empty when the endpoint has no resolved registration.
         /// </summary>
         public IReadOnlyList<ServiceRegistry> RegistrationChain { get; }
     }

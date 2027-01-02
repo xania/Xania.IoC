@@ -10,6 +10,34 @@ namespace Xania.IoC.CompilationTests;
 public class CompositionTests
 {
     [Theory]
+    [InlineData("Singleton", "Scoped", false)]
+    [InlineData("Singleton", "Transient", false)]
+    [InlineData("Scoped", "Transient", false)]
+    [InlineData("Scoped", "Singleton", true)]
+    public void TypeAndCollectionLookupsObeyFactoryLifetimeConstraints(string consumer, string dependency, bool allowed)
+    {
+        var errors = Compile($$"""
+            interface IHandler<in T> { }
+            interface IMarker { }
+            class Consumer
+            {
+                static readonly ServiceKey<object, {{consumer}}> Key = new();
+                static object Single() => Key.Bind(ServiceKey<IMarker, {{dependency}}>.ByType(), value => value);
+                static object Generic() => Key.Bind(ServiceKey<IHandler<string>, {{dependency}}>.ByType(), value => value);
+                static object Collection() => Key.Bind(ServiceKey<IHandler<string>, {{dependency}}>.All(), values => values);
+            }
+            """);
+
+        if (allowed)
+            Assert.Empty(errors);
+        else
+        {
+            Assert.Equal(3, errors.Length);
+            Assert.All(errors, error => Assert.Equal("CS0311", error.Id));
+        }
+    }
+
+    [Theory]
     [InlineData("Singleton", "Singleton", true)]
     [InlineData("Singleton", "Scoped", false)]
     [InlineData("Singleton", "Transient", false)]

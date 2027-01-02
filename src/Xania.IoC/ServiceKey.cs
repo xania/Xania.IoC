@@ -1,14 +1,18 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 
 namespace Xania.IoC
 {
     /// <summary>Read-only metadata for a service key, not a resolution capability.</summary>
     public abstract class ServiceKey
     {
-        internal ServiceKey(Type serviceType, Type lifetimeType)
+        internal ServiceKey(Type serviceType, Type lifetimeType, Type lookupType = null, bool isCollection = false)
         {
             ServiceType = serviceType;
             LifetimeType = lifetimeType;
+            LookupType = lookupType;
+            IsCollection = isCollection;
         }
 
         public Type ServiceType { get; }
@@ -17,6 +21,16 @@ namespace Xania.IoC
         internal abstract object Identity { get; }
 
         internal abstract IDeclaredFactory CloseFactory(Type template);
+
+        internal Type LookupType { get; }
+        internal bool IsCollection { get; }
+        internal abstract object ResolveOriginal(IOriginalServiceResolver resolver);
+    }
+
+    // Projections need the original boxed instance for reference identity and ownership.
+    internal interface IOriginalServiceResolver
+    {
+        object ResolveOriginal<T, TLifetime>(ServiceKey<T, TLifetime> key) where TLifetime : Transient;
     }
 
     /// <summary>Identifies one service by reference, even among services of the same type and lifetime.</summary>
@@ -25,6 +39,28 @@ namespace Xania.IoC
         public ServiceKey() : base(typeof(T), typeof(TLifetime)) => Identity = this;
 
         internal ServiceKey(OpenGenericKey<TLifetime> family) : this() => Identity = family;
+
+        private ServiceKey(Type lookupType, bool isCollection,
+            Func<object[], T> project)
+            : base(typeof(T), typeof(TLifetime), lookupType, isCollection)
+        {
+            Identity = this;
+            Project = project;
+        }
+
+        /// <summary>Requests one service of this type and at least this lifetime.</summary>
+        public static ServiceKey<T, TLifetime> ByType() =>
+            new ServiceKey<T, TLifetime>(typeof(T), false,
+                values => (T)values[0]);
+
+        /// <summary>Requests all compatible services of at least this lifetime.</summary>
+        public static ServiceKey<IReadOnlyList<T>, TLifetime> All() =>
+            new ServiceKey<IReadOnlyList<T>, TLifetime>(typeof(T), true,
+                values => new DiagnosticSnapshot<T>(values.Cast<T>()));
+
+        internal Func<object[], T> Project { get; }
+
+        internal override object ResolveOriginal(IOriginalServiceResolver resolver) => resolver.ResolveOriginal(this);
 
         internal override object Identity { get; }
 
