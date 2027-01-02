@@ -99,8 +99,67 @@ namespace Xania.IoC
 
         private static void RequireStandaloneKey(ServiceKey key)
         {
+            if (key.LookupType != null)
+                throw new ArgumentException("A type lookup key cannot be used to register a factory.", nameof(key));
             if (!ReferenceEquals(key.Identity, key))
                 throw new ArgumentException("Register or override the open generic template using its family key.", nameof(key));
+        }
+
+        /// <summary>Inspects a by-type or collection request without activating factories.</summary>
+        public ServiceResolution Inspect(ServiceKey lookup)
+        {
+            if (lookup == null) throw new ArgumentNullException(nameof(lookup));
+            if (lookup.LookupType == null)
+                throw new ArgumentException("Specify a by-type or collection key.", nameof(lookup));
+
+            var requestedType = lookup.LookupType;
+            var visible = new HashSet<object>();
+            var matches = new List<ServiceCandidate>();
+            for (var layer = this; layer.key != null; layer = layer.Parent)
+            {
+                if (!visible.Add(layer.key))
+                    continue;
+
+                var candidates = layer.CompatibleKeys(lookup)
+                    .Select(candidate => new ServiceCandidate(layer, candidate)).ToArray();
+                if (lookup.IsCollection)
+                {
+                    matches.AddRange(candidates);
+                    continue;
+                }
+
+                var exact = candidates.FirstOrDefault(candidate => candidate.ServiceType == requestedType);
+                if (exact != null)
+                    return new ServiceResolution(requestedType, ServiceResolutionKind.Resolved, new[] { exact });
+                if (matches.Count == 0)
+                    matches.AddRange(candidates);
+            }
+
+            if (lookup.IsCollection)
+                return new ServiceResolution(requestedType, ServiceResolutionKind.Resolved, matches);
+            if (matches.Count == 0)
+                return new ServiceResolution(requestedType, ServiceResolutionKind.NotFound, matches);
+
+            var best = matches.Where(candidate => !matches.Any(other =>
+                candidate.ServiceType.IsAssignableFrom(other.ServiceType) &&
+                !other.ServiceType.IsAssignableFrom(candidate.ServiceType))).ToArray();
+            return new ServiceResolution(requestedType, best.Length == 1
+                ? ServiceResolutionKind.Resolved : ServiceResolutionKind.Ambiguous, best);
+        }
+
+        private IEnumerable<ServiceKey> CompatibleKeys(ServiceKey lookup)
+        {
+            if (key is ServiceKey closed)
+            {
+                if (lookup.LifetimeType.IsAssignableFrom(closed.LifetimeType) &&
+                    lookup.LookupType.IsAssignableFrom(closed.ServiceType))
+                    yield return closed;
+            }
+            else if (key is IOpenGenericKey open && lookup.LifetimeType.IsAssignableFrom(open.LifetimeType))
+            {
+                foreach (var candidate in open.CompatibleKeys(lookup.LookupType, (Type)factory))
+                    yield return candidate;
+            }
         }
 
         /// <summary>
@@ -120,6 +179,14 @@ namespace Xania.IoC
                     diagnostics.AddRange(ValidateFrom(closedKey, registrations, positions, completed));
 
             return new DiagnosticSnapshot<DependencyDiagnostic>(diagnostics);
+        }
+
+        internal bool HasSingletonCycle(ServiceKey root)
+        {
+            var (registrations, positions) = CollectRegistrationChains();
+            var completed = new HashSet<(ServiceRegistry Registration, Type ServiceType)>();
+            return ValidateFrom(root, registrations, positions, completed)
+                .Any(diagnostic => diagnostic.Kind == DependencyDiagnosticKind.Cycle);
         }
 
         private (Dictionary<object, List<ServiceRegistry>> Chains, Dictionary<ServiceRegistry, int> Positions)
@@ -154,15 +221,15 @@ namespace Xania.IoC
             return (chain, index);
         }
 
-        private static IEnumerable<DependencyDiagnostic> ValidateFrom(ServiceKey root,
+        private IEnumerable<DependencyDiagnostic> ValidateFrom(ServiceKey root,
             Dictionary<object, List<ServiceRegistry>> registrations,
             Dictionary<ServiceRegistry, int> positions,
             HashSet<(ServiceRegistry Registration, Type ServiceType)> completed)
         {
-            var pending = new Stack<(ServiceKey Key, int VisibleFrom, bool Leaving)>();
+            var pending = new Stack<(ServiceKey Key, ServiceRegistry VisibleFrom, bool Leaving)>();
             var active = new HashSet<(ServiceRegistry Registration, Type ServiceType)>();
             var path = new List<DependencyPathEntry>();
-            pending.Push((root, 0, false));
+            pending.Push((root, this, false));
             while (pending.Count != 0)
             {
                 var (current, visibleFrom, leaving) = pending.Pop();
@@ -175,7 +242,26 @@ namespace Xania.IoC
                     continue;
                 }
 
-                var (chain, firstVisible) = FindVisibleChain(current, visibleFrom, registrations, positions);
+                if (current.LookupType != null)
+                {
+                    var selection = visibleFrom.Inspect(current);
+                    if (selection.Kind != ServiceResolutionKind.Resolved)
+                    {
+                        var kind = selection.Kind == ServiceResolutionKind.Ambiguous
+                            ? DependencyDiagnosticKind.AmbiguousDependency
+                            : DependencyDiagnosticKind.MissingDependency;
+                        var endpoint = new DependencyPathEntry(current, Array.Empty<ServiceRegistry>());
+                        yield return new DependencyDiagnostic(kind, path, endpoint, selection);
+                    }
+                    else
+                    {
+                        for (var index = selection.Candidates.Count - 1; index >= 0; index--)
+                            pending.Push((selection.Candidates[index].Key, visibleFrom, false));
+                    }
+                    continue;
+                }
+
+                var (chain, firstVisible) = FindVisibleChain(current, positions[visibleFrom], registrations, positions);
                 if (chain == null || firstVisible == chain.Count)
                 {
                     var missing = new DependencyPathEntry(current, Array.Empty<ServiceRegistry>());
@@ -201,7 +287,7 @@ namespace Xania.IoC
                 // ApplicationLifetime resolves a singleton's dependencies from its
                 // defining registration, not from the newest requesting layer.
                 var dependencyVisibility = current.LifetimeType == typeof(Singleton)
-                    ? positions[registration] : visibleFrom;
+                    ? registration : visibleFrom;
                 var declared = registration.dependencies ?? current.CloseFactory((Type)registration.factory).Dependencies;
                 for (var index = declared.Count - 1; index >= 0; index--)
                     pending.Push((declared[index], dependencyVisibility, false));

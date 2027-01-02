@@ -36,6 +36,58 @@ It does not grant an untyped resolver or change the lifetime checks.
 Factory delegates receive only the declared values. Anything captured from
 outside a factory is beyond these checks.
 
+## Assignable service lookup
+
+Use `ServiceKey<T, TLifetime>.ByType()` to request a service by its declared type,
+or `ServiceKey<T, TLifetime>.All()` to request an `IReadOnlyList<T>`. Pass these
+keys to the same `Bind`, `Resolve`, and `ResolveOwned` APIs as explicit keys.
+Register the original service once. For example, a registry with a single
+`OrderService` singleton registration can satisfy both requests below if
+`OrderService` implements `IHandler`.
+
+```csharp
+var handler = await application.Resolve(layer, ServiceKey<IHandler, Singleton>.ByType());
+var handlers = await application.Resolve(layer, ServiceKey<IHandler, Singleton>.All());
+```
+
+A lookup accepts registrations that live at least as long as the key's
+declared lifetime. The selected service keeps its original factory, ownership
+and cache identity. Scoped services use the requesting registry and active
+scope. Transient lookups use the same ownership rules as explicit transient keys.
+Explicit keys still select by key identity, including any override.
+
+The nearest valid exact service type wins across the full hierarchy. When
+there is no exact match, the first layer with compatible candidates wins.
+Within that layer, one candidate must be strictly more specific by CLR
+assignability than any other remaining candidate, or lookup is ambiguous.
+Call `layer.Inspect(lookupKey)` to get an immutable resolved, missing or
+ambiguous result with candidate registrations before activation. The
+activation APIs throw for missing or ambiguous single lookups. An empty
+collection is a successful lookup.
+
+Collections include exact and compatible registrations in requesting-layer
+to root order. Each registration call creates a layer. An override replaces
+the inherited registration for the same key. Distinct keys remain distinct
+even when they declare the same service type or produce the same instance.
+Open generic closures share their family key and have separate closed-type
+identities, just as with explicit open-generic resolution.
+
+The standard Microsoft dependency injection provider uses exact service keys
+and ordinary open generic matching. Xania.IoC type lookups also use CLR
+assignability on the declared service type. For example, an
+`IHandler<in T>` registered for `BaseEvent` satisfies a request for
+`IHandler<DerivedEvent>`, and an `IProducer<out T>` registered for
+`DerivedEvent` satisfies a request for `IProducer<BaseEvent>`. Invariant
+substitutions and variance on value-type arguments are governed by the same
+CLR rules as ordinary assignments.
+
+Open families are inspected separately. A constructed request supplies
+arguments positionally or through a matching generic base or interface
+shape. The closure must satisfy both the service and template constraints,
+implement the original typed template contract, and be assignable to the
+request. A request without enough type information requires a closed
+registration or an explicit closed family key.
+
 ## Resolution and disposal
 
 Await `Resolve`, `Initialize`, or `ResolveOwned`. Resolution returns a
@@ -112,6 +164,21 @@ The registry passes the closed service's type arguments to the template
 in order. Template constraints and its factory interface are checked when
 the registry needs that closure. Registry validation inspects closures
 reachable from regular registrations through their declared dependencies.
+
+## Async resolution benchmark
+
+Run the standalone benchmark in Release mode to compare retained singleton
+resolution, a fresh entirely synchronous graph, and a graph with a genuinely
+asynchronous factory. An optional argument sets iterations per case.
+
+```powershell
+dotnet run --project benchmarks/Xania.IoC.AsyncBenchmarks -c Release -- 100000
+```
+
+The benchmark warms each case, measures wall-clock throughput and uses
+process-wide managed allocation counters so allocations after asynchronous
+thread switches are included. Run on an otherwise idle machine; measurements
+are indicative, not an acceptance threshold.
 
 ## Build and test
 

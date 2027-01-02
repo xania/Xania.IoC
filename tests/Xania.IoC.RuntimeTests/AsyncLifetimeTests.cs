@@ -33,6 +33,59 @@ public class AsyncLifetimeTests
     }
 
     [Fact]
+    public async Task ConcurrentMutualSingletonDeclarationsFailWithoutWaitingOnEachOther()
+    {
+        var a = new ServiceKey<int, Singleton>();
+        var b = new ServiceKey<int, Singleton>();
+        var layer = ServiceRegistry.Empty.Register(a.Bind(b, value => value))
+            .Register(b.Bind(a, value => value));
+        using var application = new LifetimeHost().CreateApplication();
+
+        // A's defining layer cannot see B. B sees A, but cannot create a
+        // cycle by supplying newer registrations to A. Both roots must finish.
+        var first = Task.Run(async () => await Assert.ThrowsAsync<InvalidOperationException>(
+            async () => await application.Resolve(layer, a)));
+        var second = Task.Run(async () => await Assert.ThrowsAsync<InvalidOperationException>(
+            async () => await application.Resolve(layer, b)));
+        await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task ConcurrentSelfCycleProjectionsFailBeforeActivation()
+    {
+        var first = new ServiceKey<int, Singleton>();
+        var second = new ServiceKey<string, Singleton>();
+        var layer = ServiceRegistry.Empty.Register(first.Bind(first, value => value))
+            .Register(second.Bind(second, value => value));
+        using var application = new LifetimeHost().CreateApplication();
+        var a = Task.Run(async () => await Assert.ThrowsAsync<InvalidOperationException>(
+            async () => await application.Resolve(layer, ServiceKey<int, Singleton>.ByType())));
+        var b = Task.Run(async () => await Assert.ThrowsAsync<InvalidOperationException>(
+            async () => await application.Resolve(layer, ServiceKey<string, Singleton>.ByType())));
+        await Task.WhenAll(a, b).WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task AsyncLookupAwaitsOriginalSingletonAndKeepsItsIdentity()
+    {
+        var source = new ServiceKey<AsyncResource, Singleton>();
+        var release = new TaskCompletionSource<AsyncResource>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var layer = ServiceRegistry.Empty.Register(source.BindAsync(() => new ValueTask<AsyncResource>(release.Task)));
+        await using var application = new LifetimeHost().CreateApplication();
+        var exact = application.Resolve(layer, source);
+        var projected = application.Resolve(layer, ServiceKey<IAsyncDisposable, Singleton>.ByType());
+        var collection = application.Resolve(layer, ServiceKey<IAsyncDisposable, Singleton>.All());
+        Assert.False(projected.IsCompleted);
+        Assert.False(collection.IsCompleted);
+        release.SetResult(new AsyncResource());
+        var original = await exact;
+        Assert.Same(original, await projected);
+        Assert.Same(original, Assert.Single(await collection));
+        await application.DisposeAsync();
+        Assert.Equal(1, original.Cleanups);
+    }
+
+    [Fact]
     public async Task FullySynchronousGraphCompletesImmediately()
     {
         var source = new ServiceKey<int, Singleton>();
